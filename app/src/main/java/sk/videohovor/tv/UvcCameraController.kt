@@ -9,6 +9,7 @@ import com.herohan.uvcapp.CameraHelper
 import com.herohan.uvcapp.ICameraHelper
 import com.serenegiant.usb.Size
 import com.serenegiant.usb.UVCCamera
+import com.serenegiant.usb.IFrameCallback
 import com.serenegiant.usb.UVCParam
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
@@ -56,6 +57,8 @@ class UvcCameraController {
     private var device: UsbDevice? = null
     private var surface: SurfaceTexture? = null
     private var surfaceAttached = false
+    /** Režim bez grafiky: snímky (NV21) do pamäte cez callback, bez Surface/GL (pre hovor). */
+    private var frameCallback: IFrameCallback? = null
     private var previewStarted = false
     /**
      * Predvolene NIE: kamera si fps volí sama (pri svetle 30, v tme 15 s dlhšou expozíciou).
@@ -118,6 +121,28 @@ class UvcCameraController {
     }
 
     /** UI odovzdá SurfaceTexture z TextureView (alebo null, keď zanikne). */
+    /** Rozmery aktuálne zvoleného formátu (pre callback režim). */
+    val frameWidth: Int get() = chosen?.width ?: 1920
+    val frameHeight: Int get() = chosen?.height ?: 1080
+
+    /**
+     * Snímky do pamäte (NV21) bez grafiky — pre hovor. Na Tegre zdieľanie OES textúr medzi
+     * viacerými GL kontextmi (knižnica kamery, WebRTC, náhľady) vedie k čiernym snímkam
+     * a nakoniec k zaseknutiu GPU (zistené 2026-12-14). null = vypnúť.
+     */
+    fun setFrameCallback(cb: IFrameCallback?) {
+        frameCallback = cb
+        val h = helper ?: return
+        DiagLog.i("CAMERA", "frame_callback", mapOf("enabled" to (cb != null)))
+        if (!h.isCameraOpened) return
+        h.setFrameCallback(cb, UVCCamera.PIXEL_FORMAT_NV21)
+        if (cb != null && !previewStarted) {
+            h.startPreview()
+            previewStarted = true
+            DiagLog.i("CAMERA", "preview_start", mapOf("mode" to "callback"))
+        }
+    }
+
     fun setSurface(st: SurfaceTexture) {
         if (surface != null && surface !== st) detachSurface()
         surface = st
@@ -312,13 +337,20 @@ class UvcCameraController {
         logControls()
         lockFrameRate()
         applyPowerLine()
+        frameCallback?.let { h.setFrameCallback(it, UVCCamera.PIXEL_FORMAT_NV21) }
         attachSurfaceAndStart()
     }
 
     private fun attachSurfaceAndStart() {
         val h = helper ?: return
         val st = surface ?: run {
-            DiagLog.i("CAMERA", "waiting_for_surface")
+            if (frameCallback != null && !previewStarted) {
+                h.startPreview()
+                previewStarted = true
+                DiagLog.i("CAMERA", "preview_start", mapOf("mode" to "callback"))
+            } else {
+                DiagLog.i("CAMERA", "waiting_for_surface")
+            }
             return
         }
         chosen?.let { st.setDefaultBufferSize(it.width, it.height) }
@@ -368,7 +400,7 @@ class UvcCameraController {
             val now = System.currentTimeMillis()
             when (_status.value.state) {
                 State.OPENING, State.RECOVERING ->
-                    if (surfaceAttached && now - openRequestedAt > FIRST_FRAME_TIMEOUT_MS) recover("no_first_frame")
+                    if ((surfaceAttached || frameCallback != null) && previewStarted && now - openRequestedAt > FIRST_FRAME_TIMEOUT_MS) recover("no_first_frame")
                 State.STREAMING ->
                     if (now - lastFrameAt > FRAME_GAP_TIMEOUT_MS) recover("frames_stopped")
                 else -> Unit

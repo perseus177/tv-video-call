@@ -116,11 +116,10 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         // --- zdroj videa: USB kamera cez SurfaceTextureHelper
         val src = f.createVideoSource(false)
         source = src
-        val helper = SurfaceTextureHelper.create("uvc-capture", eglBase.eglBaseContext)
-        sth = helper
+        // Bez SurfaceTextureHelper: kamera dáva snímky do pamäte (NV21), žiadne GL textúry.
         val cap = UvcVideoCapturer(camera)
         capturer = cap
-        cap.initialize(helper, context, src.capturerObserver)
+        cap.initialize(null, context, src.capturerObserver)
         cap.startCapture(1920, 1080, 30)
         val t = f.createVideoTrack("video0", src)
         track = t
