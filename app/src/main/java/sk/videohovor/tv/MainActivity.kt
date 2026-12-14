@@ -63,6 +63,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.delay
+import sk.videohovor.tv.call.CallManager
+import sk.videohovor.tv.call.Devices
+import sk.videohovor.tv.config.ConfigStore
+import sk.videohovor.tv.signaling.CallState
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import kotlinx.coroutines.launch
@@ -79,7 +83,7 @@ enum class Screen { CALL, CAMERA, LOOPBACK, INFO, LOG }
 
 class MainActivity : ComponentActivity() {
 
-    private val camera = UvcCameraController()
+    private val camera = Devices.camera
     private lateinit var mic: MicMeter
     private val permissionsGranted = mutableStateOf(false)
 
@@ -129,9 +133,25 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
     var fullscreen by remember { mutableStateOf(false) }
     var loopback by remember { mutableStateOf(false) }
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(fullscreen, loopback) { if (!fullscreen && !loopback) runCatching { firstFocus.requestFocus() } }
+    val callUi by CallManager.ui.collectAsState()
+    val config by ConfigStore.config.collectAsState()
+    val inCallFlow = callUi.state != CallState.IDLE && callUi.state != CallState.ENDED
+    LaunchedEffect(fullscreen, loopback, inCallFlow) {
+        if (!fullscreen && !loopback && !inCallFlow) runCatching { firstFocus.requestFocus() }
+    }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
+        // ---- hovor má prednosť pred všetkým (UI7, UI8)
+        if (inCallFlow) {
+            if (granted && callUi.state == CallState.IN_CALL) CameraLifecycle(camera, null)
+            when (callUi.state) {
+                CallState.INCOMING_RINGING -> IncomingCallScreen(callUi.info?.peerName ?: "?")
+                CallState.IN_CALL -> InCallScreen()
+                else -> if (callUi.info?.outgoing == true) OutgoingCallScreen(callUi) else IncomingCallScreen(callUi.info?.peerName ?: "…")
+            }
+            return@MaterialTheme
+        }
+
         // Kamera beží, kým je vybraný Test kamery — aj pri prepnutí na celú obrazovku.
         if (screen == Screen.CAMERA && granted) CameraLifecycle(camera, mic)
         if (loopback && granted) CameraLifecycle(camera, null)
@@ -154,7 +174,14 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
             ) {
                 Text("Videohovor", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(20.dp))
-                SidebarItem("Volať Rodičia", screen == Screen.CALL) { screen = Screen.CALL }
+                // UI1/UI5: tlačidlo pre každý kontakt z konfigurácie (EXT1)
+                if (config.contacts.isEmpty()) {
+                    SidebarItem("Volať…", screen == Screen.CALL) { screen = Screen.CALL }
+                } else {
+                    config.contacts.forEach { c ->
+                        SidebarItem("Volať ${c.label}", false) { CallManager.call(c.id) }
+                    }
+                }
                 SidebarItem("Test kamery", screen == Screen.CAMERA, Modifier.focusRequester(firstFocus)) {
                     screen = Screen.CAMERA
                 }
@@ -166,6 +193,7 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
             }
             // ------------------------------------------------ STRED
             Box(Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp)) {
+                EndBanner(callUi)
                 when (screen) {
                     Screen.CALL -> CallPlaceholder()
                     Screen.CAMERA -> CameraTestScreen(camera, mic, granted, onRequestPermissions) { fullscreen = true }
@@ -226,10 +254,11 @@ fun TvButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifie
 @Composable
 fun CallPlaceholder() {
     Column {
-        Text("Volať Rodičia", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text("Kontakty nie sú nastavené", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text(
-            "Volanie príde v ďalšom kroku prototypu.\nTeraz overujeme kameru, mikrofón, zvuk a výkon Shieldu (Test kamery).",
+            "Konfigurácia (komu sa dá volať) sa nahráva na diaľku cez ADB.\n" +
+                "Kým nie je nahratá, appka hovory neprijíma ani neuskutočňuje.",
             color = Color.LightGray, fontSize = 20.sp,
         )
     }
@@ -452,7 +481,8 @@ fun stateText(s: UvcCameraController.State) = when (s) {
 @Composable
 fun InfoScreen() {
     val ctx = LocalContext.current
-    val lines = remember { DeviceInfo.collect(ctx).lines() }
+    val cfg by ConfigStore.config.collectAsState()
+    val lines = remember(cfg) { (callConfigLines(cfg) + DeviceInfo.collect(ctx).lines()) }
     TextLines("Info o zariadení", lines)
 }
 

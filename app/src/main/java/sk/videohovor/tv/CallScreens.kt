@@ -1,0 +1,184 @@
+package sk.videohovor.tv
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import sk.videohovor.tv.call.CallManager
+import sk.videohovor.tv.config.AppConfig
+import sk.videohovor.tv.signaling.CallState
+import java.net.NetworkInterface
+
+private val CallBg = Color(0xFF0B1A2A)
+private val Green = Color(0xFF43A047)
+private val Red = Color(0xFFE53935)
+
+/** UI7: prichádzajúci hovor cez celú obrazovku — Prijať (predvolené) / Odmietnuť. */
+@Composable
+fun IncomingCallScreen(name: String) {
+    val acceptFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { acceptFocus.requestFocus() } }
+    BackHandler { CallManager.reject() }
+    Box(Modifier.fillMaxSize().background(CallBg), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("📞", fontSize = 72.sp)
+            Spacer(Modifier.height(16.dp))
+            Text("Volá $name", color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(40.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                Box(Modifier.width(260.dp)) {
+                    TvButton("✅ Prijať", modifier = Modifier.focusRequester(acceptFocus)) { CallManager.accept() }
+                }
+                Box(Modifier.width(260.dp)) {
+                    TvButton("✖ Odmietnuť") { CallManager.reject() }
+                }
+            }
+        }
+    }
+}
+
+/** Odchádzajúci hovor: „Volám …“ + Zrušiť. */
+@Composable
+fun OutgoingCallScreen(ui: CallManager.Ui) {
+    val cancelFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+    BackHandler { CallManager.hangup() }
+    val name = ui.info?.peerName ?: "…"
+    Box(Modifier.fillMaxSize().background(CallBg), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Volám $name…", color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                if (ui.state == CallState.OUTGOING_RINGING) "Zvoní" else "Spájam",
+                color = Color.LightGray, fontSize = 24.sp,
+            )
+            Spacer(Modifier.height(40.dp))
+            Box(Modifier.width(260.dp)) {
+                TvButton("✖ Zrušiť", modifier = Modifier.focusRequester(cancelFocus)) { CallManager.hangup() }
+            }
+        }
+    }
+}
+
+/** UI8: druhá strana cez celú TV, vlastný obraz v rohu, jediné tlačidlo Ukončiť. Šípka hore = štatistiky. */
+@Composable
+fun InCallScreen() {
+    val media by CallManager.media.collectAsState()
+    val m = media ?: return
+    val stats by m.stats.collectAsState()
+    var local by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    var remote by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    var showStats by remember { mutableStateOf(false) }
+    val endFocus = remember { FocusRequester() }
+
+    LaunchedEffect(local, remote) {
+        val l = local
+        val r = remote
+        if (l != null && r != null) CallManager.attachRenderers(l, r)
+    }
+    LaunchedEffect(Unit) { runCatching { endFocus.requestFocus() } }
+    BackHandler { CallManager.hangup() }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { e ->
+            if (e.type == KeyEventType.KeyUp && e.key == Key.DirectionUp) { showStats = !showStats; true } else false
+        }
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                SurfaceViewRenderer(ctx).apply {
+                    init(m.eglBase.eglBaseContext, null)
+                    setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                    remote = this
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        AndroidView(
+            factory = { ctx -> TextureViewRenderer(ctx).apply { init(m.eglBase.eglBaseContext); local = this } },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 48.dp, vertical = 27.dp)
+                .width(256.dp).height(144.dp),
+        )
+        if (showStats) {
+            Column(
+                Modifier.align(Alignment.TopStart).padding(horizontal = 48.dp, vertical = 27.dp)
+                    .background(Color(0x99000000)).padding(10.dp)
+            ) {
+                Text("Spojenie: ${stats.ice} · RTT %.0f ms".format(stats.rttMs), color = Color.White, fontSize = 16.sp)
+                Text("Odosielam ${stats.sendRes} @ %.0f fps · %d kb/s".format(stats.sendFps, stats.sendKbps), color = Color.White, fontSize = 16.sp)
+                Text("Prijímam ${stats.recvRes} @ %.0f fps · %d kb/s".format(stats.recvFps, stats.recvKbps), color = Color.White, fontSize = 16.sp)
+                Text("Kóder ${stats.encoder} · dekodér ${stats.decoder} · obmedzenie ${stats.qualityLimit}", color = Color.LightGray, fontSize = 15.sp)
+                Text("AEC3: ERL %.0f dB · ERLE %.0f dB · oneskorenie %.0f ms".format(stats.erl, stats.erle, stats.aecDelayMs), color = Color.LightGray, fontSize = 15.sp)
+            }
+        }
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp).width(240.dp)) {
+            TvButton("■ Ukončiť", modifier = Modifier.focusRequester(endFocus)) { CallManager.hangup() }
+        }
+    }
+}
+
+/** Krátka správa po skončení hovoru (napr. „Nikto neprijal“), zmizne po 6 s. */
+@Composable
+fun EndBanner(ui: CallManager.Ui) {
+    val msg = ui.endMessage ?: return
+    var visible by remember(ui.endAt) { mutableStateOf(System.currentTimeMillis() - ui.endAt < 6000) }
+    LaunchedEffect(ui.endAt) {
+        delay(6000)
+        visible = false
+    }
+    if (!visible) return
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Text(
+            msg, color = Color.White, fontSize = 22.sp, textAlign = TextAlign.Center,
+            modifier = Modifier.background(Color(0xDD333333)).padding(horizontal = 20.dp, vertical = 12.dp),
+        )
+    }
+}
+
+/** Riadky do „Info o zariadení“: konfigurácia hovorov a IP adresy (tailnet 100.x). Bez kľúčov. */
+fun callConfigLines(cfg: AppConfig): List<String> {
+    val ips = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
+            .flatMap { ni -> ni.inetAddresses.toList().filter { it.address.size == 4 }.map { "${ni.name} ${it.hostAddress}" } }
+    }.getOrDefault(emptyList())
+    return listOf(
+        "— Hovory —",
+        "Toto zariadenie: ${cfg.displayName} (id ${cfg.deviceId}), čaká na porte ${cfg.listenPort}",
+        "Kontakty: " + (cfg.contacts.joinToString { "${it.label} → ${it.host}:${it.port}" }.ifEmpty { "(žiadne)" }),
+        "IP adresy: " + ips.joinToString(", "),
+        "",
+    )
+}

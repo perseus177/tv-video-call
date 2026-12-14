@@ -9,6 +9,7 @@ class App : Application() {
         DiagLog.init(this)
         StallWatchdog.start()
         sk.videohovor.tv.config.ConfigStore.load(this)
+        sk.videohovor.tv.call.CallManager.init(this)
         DiagLog.i("SYSTEM", "app_start", mapOf(
             "version" to BuildConfig.VERSION_NAME,
             "versionCode" to BuildConfig.VERSION_CODE,

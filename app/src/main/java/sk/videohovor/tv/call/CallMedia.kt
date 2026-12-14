@@ -1,0 +1,329 @@
+package sk.videohovor.tv.call
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStats
+import org.webrtc.RtpParameters
+import org.webrtc.RtpTransceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
+import org.webrtc.audio.JavaAudioDeviceModule
+import sk.videohovor.tv.DiagLog
+import sk.videohovor.tv.NativeAec
+import sk.videohovor.tv.TextureViewRenderer
+import sk.videohovor.tv.UvcCameraController
+import sk.videohovor.tv.UvcVideoCapturer
+import sk.videohovor.tv.signaling.Msg
+
+/** Štatistiky hovoru pre debug prekrytie a log (NFR9). */
+data class MediaStats(
+    val ice: String = "pripájam…",
+    val sendRes: String = "-", val sendFps: Double = 0.0, val sendKbps: Long = 0,
+    val recvRes: String = "-", val recvFps: Double = 0.0, val recvKbps: Long = 0,
+    val rttMs: Double = 0.0, val encoder: String = "-", val decoder: String = "-",
+    val qualityLimit: String = "-",
+    val erl: Double = 0.0, val erle: Double = 0.0, val aecDelayMs: Double = 0.0,
+)
+
+/**
+ * Médiá jedného hovoru (jedno PeerConnection k druhej strane) — rovnaké overené nastavenie
+ * ako zrkadlový hovor (v0.3.0–0.4.0):
+ *  - kamera bez GL (NV21 callback), HW H.264 enkodér/dekodér cez pamäť (bez EGL),
+ *  - 1080p MAINTAIN_RESOLUTION, 1,5–8 Mbit/s,
+ *  - zvuk: USB mikrofón, vlastné AEC3 (NativeAec), vstavané AECM/NS/AGC vypnuté.
+ * SDP/ICE sa posielajú cez [send] (signalizácia).
+ */
+class CallMedia(
+    private val context: Context,
+    private val camera: UvcCameraController,
+    private val callId: String,
+    private val isCaller: Boolean,
+    private val send: (Msg) -> Unit,
+) {
+    val eglBase: EglBase = EglBase.create()
+    private val main = Handler(Looper.getMainLooper())
+    private val _stats = MutableStateFlow(MediaStats())
+    val stats: StateFlow<MediaStats> = _stats
+
+    private var factory: PeerConnectionFactory? = null
+    private var adm: JavaAudioDeviceModule? = null
+    private var aec: NativeAec? = null
+    private var pc: PeerConnection? = null
+    private var videoSource: VideoSource? = null
+    private var audioSource: AudioSource? = null
+    private var capturer: UvcVideoCapturer? = null
+    private var localTrack: VideoTrack? = null
+    private var localRenderer: TextureViewRenderer? = null
+    private var remoteRenderer: SurfaceViewRenderer? = null
+    private var running = false
+    private var remoteDescSet = false
+    private val pendingIce = ArrayList<IceCandidate>()
+    private val pendingRemote = ArrayList<Msg>()
+
+    // rozdiely pre bitrate
+    private var lastTx = 0L; private var lastRx = 0L; private var lastTs = 0.0
+
+    fun start(local: TextureViewRenderer, remote: SurfaceViewRenderer) {
+        if (running) return
+        running = true
+        localRenderer = local
+        remoteRenderer = remote
+        DiagLog.callId = callId
+        DiagLog.i("CALL", "media_start", mapOf("caller" to isCaller))
+
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext).createInitializationOptions()
+        )
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val usbMic = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+        val module = JavaAudioDeviceModule.builder(context.applicationContext)
+            .setUseHardwareAcousticEchoCanceler(false)
+            .setUseHardwareNoiseSuppressor(false)
+            .setAudioSource(MediaRecorder.AudioSource.MIC)
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .createAudioDeviceModule()
+        if (usbMic != null) module.setPreferredInputDevice(usbMic)
+        adm = module
+        val nativeAec = NativeAec()
+        aec = nativeAec
+
+        val f = PeerConnectionFactory.builder()
+            .setOptions(PeerConnectionFactory.Options())
+            .setAudioDeviceModule(module)
+            .setAudioProcessingFactory(nativeAec.factory)
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(null, true, false))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(null))
+            .createPeerConnectionFactory()
+        factory = f
+
+        // video
+        val vs = f.createVideoSource(false)
+        videoSource = vs
+        val cap = UvcVideoCapturer(camera)
+        capturer = cap
+        cap.initialize(null, context, vs.capturerObserver)
+        cap.startCapture(1920, 1080, 30)
+        val vTrack = f.createVideoTrack("video0", vs)
+        localTrack = vTrack
+        vTrack.addSink(local)
+
+        // zvuk (vstavané spracovanie vypnuté — robí ho AEC3)
+        val ac = MediaConstraints().apply {
+            listOf("googEchoCancellation", "googAutoGainControl", "googNoiseSuppression", "googHighpassFilter")
+                .forEach { mandatory.add(MediaConstraints.KeyValuePair(it, "false")) }
+        }
+        val asrc = f.createAudioSource(ac)
+        audioSource = asrc
+        val aTrack = f.createAudioTrack("audio0", asrc)
+
+        val config = PeerConnection.RTCConfiguration(emptyList()).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+        }
+        val p = f.createPeerConnection(config, observer) ?: run {
+            DiagLog.e("CALL", "peerconnection_create_failed")
+            return
+        }
+        pc = p
+        val vt = p.addTransceiver(vTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf("s0")))
+        p.addTransceiver(aTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf("s0")))
+        preferH264(f, vt)
+        tuneSender(vt)
+
+        if (isCaller) {
+            p.createOffer(onCreate("offer") { offer ->
+                p.setLocalDescription(onSet("setLocal(offer)") {}, offer)
+                send(Msg.Offer(callId, offer.description))
+            }, MediaConstraints())
+        }
+        // správy, ktoré prišli skôr, než sa médiá spustili
+        val early = ArrayList(pendingRemote)
+        pendingRemote.clear()
+        early.forEach { onRemote(it) }
+        main.postDelayed(statsTick, 2000)
+    }
+
+    /** Offer/Answer/Ice od druhej strany (volá sa na hlavnom vlákne). */
+    fun onRemote(m: Msg) {
+        val p = pc
+        if (p == null) {
+            pendingRemote += m
+            return
+        }
+        when (m) {
+            is Msg.Offer -> p.setRemoteDescription(onSet("setRemote(offer)") {
+                remoteDescSet = true
+                flushIce(p)
+                p.createAnswer(onCreate("answer") { answer ->
+                    p.setLocalDescription(onSet("setLocal(answer)") {}, answer)
+                    send(Msg.Answer(callId, answer.description))
+                }, MediaConstraints())
+            }, SessionDescription(SessionDescription.Type.OFFER, m.sdp))
+            is Msg.Answer -> p.setRemoteDescription(onSet("setRemote(answer)") {
+                remoteDescSet = true
+                flushIce(p)
+            }, SessionDescription(SessionDescription.Type.ANSWER, m.sdp))
+            is Msg.Ice -> {
+                val c = IceCandidate(m.sdpMid, m.sdpMLineIndex, m.candidate)
+                if (remoteDescSet) p.addIceCandidate(c) else pendingIce += c
+            }
+            else -> Unit
+        }
+    }
+
+    private fun flushIce(p: PeerConnection) {
+        main.post {
+            pendingIce.forEach { p.addIceCandidate(it) }
+            pendingIce.clear()
+        }
+    }
+
+    fun stop() {
+        if (!running) return
+        running = false
+        main.removeCallbacks(statsTick)
+        runCatching { capturer?.stopCapture() }
+        runCatching { localTrack?.removeSink(localRenderer) }
+        runCatching { pc?.dispose() }
+        runCatching { capturer?.dispose() }
+        runCatching { videoSource?.dispose() }
+        runCatching { audioSource?.dispose() }
+        runCatching { factory?.dispose() }
+        runCatching { adm?.release() }
+        runCatching { aec?.release() }
+        runCatching { localRenderer?.release() }
+        runCatching { remoteRenderer?.release() }
+        runCatching { eglBase.release() }
+        pc = null; factory = null
+        DiagLog.i("CALL", "media_stop")
+        DiagLog.callId = null
+    }
+
+    // ------------------------------------------------------------------ WebRTC callbacky
+
+    private val observer = object : PeerConnection.Observer {
+        override fun onSignalingChange(s: PeerConnection.SignalingState?) = Unit
+        override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
+            DiagLog.i("ICE", "ice_state", mapOf("state" to s?.name))
+            main.post { _stats.value = _stats.value.copy(ice = s?.name ?: "-") }
+        }
+        override fun onIceConnectionReceivingChange(b: Boolean) = Unit
+        override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) = Unit
+        override fun onIceCandidate(c: IceCandidate) {
+            DiagLog.i("ICE", "local_candidate", mapOf("c" to c.sdp.substringBefore(" generation")))
+            main.post { send(Msg.Ice(callId, c.sdpMid, c.sdpMLineIndex, c.sdp)) }
+        }
+        override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) = Unit
+        override fun onAddStream(s: MediaStream?) = Unit
+        override fun onRemoveStream(s: MediaStream?) = Unit
+        override fun onDataChannel(d: DataChannel?) = Unit
+        override fun onRenegotiationNeeded() = Unit
+        override fun onTrack(t: RtpTransceiver) {
+            when (val track = t.receiver.track()) {
+                is VideoTrack -> { remoteRenderer?.let { track.addSink(it) }; DiagLog.i("CALL", "remote_video") }
+                is AudioTrack -> { track.setEnabled(true); DiagLog.i("CALL", "remote_audio") }
+            }
+        }
+    }
+
+    private fun onCreate(step: String, next: (SessionDescription) -> Unit) = object : SdpObserver {
+        override fun onCreateSuccess(d: SessionDescription) = main.post { next(d) }.let { }
+        override fun onSetSuccess() = Unit
+        override fun onCreateFailure(e: String?) = DiagLog.e("CALL", "sdp_failed", mapOf("step" to step, "error" to e))
+        override fun onSetFailure(e: String?) = DiagLog.e("CALL", "sdp_failed", mapOf("step" to step, "error" to e))
+    }
+
+    private fun onSet(step: String, next: () -> Unit) = object : SdpObserver {
+        override fun onCreateSuccess(d: SessionDescription) = Unit
+        override fun onSetSuccess() = main.post { next() }.let { }
+        override fun onCreateFailure(e: String?) = DiagLog.e("CALL", "sdp_failed", mapOf("step" to step, "error" to e))
+        override fun onSetFailure(e: String?) = DiagLog.e("CALL", "sdp_failed", mapOf("step" to step, "error" to e))
+    }
+
+    private fun preferH264(f: PeerConnectionFactory, t: RtpTransceiver) = runCatching {
+        val caps = f.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
+        t.setCodecPreferences(caps.sortedBy { c ->
+            when {
+                c.mimeType.equals("video/H264", true) -> 0
+                c.mimeType.equals("video/VP8", true) -> 1
+                else -> 2
+            }
+        })
+    }.onFailure { DiagLog.w("MEDIA", "codec_preferences_failed", mapOf("error" to it.toString())) }
+
+    private fun tuneSender(t: RtpTransceiver) = runCatching {
+        val s = t.sender
+        val p = s.parameters
+        p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+        p.encodings.forEach { it.maxBitrateBps = 8_000_000; it.minBitrateBps = 1_500_000; it.maxFramerate = 30 }
+        s.setParameters(p)
+    }.onFailure { DiagLog.w("MEDIA", "sender_params_failed", mapOf("error" to it.toString())) }
+
+    // ------------------------------------------------------------------ štatistiky
+
+    private val statsTick = object : Runnable {
+        override fun run() {
+            if (!running) return
+            pc?.getStats { r -> main.post { onStats(r.statsMap.values) } }
+            main.postDelayed(this, 2000)
+        }
+    }
+
+    private fun onStats(all: Collection<RTCStats>) {
+        val out = all.firstOrNull { it.type == "outbound-rtp" && it.members["kind"] == "video" }
+        val inn = all.firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "video" }
+        val pair = all.firstOrNull { it.type == "candidate-pair" && it.members["state"] == "succeeded" && it.members["nominated"] == true }
+        val ts = (out ?: inn)?.timestampUs?.div(1000.0) ?: 0.0
+        val tx = (out?.members?.get("bytesSent") as? Number)?.toLong() ?: 0
+        val rx = (inn?.members?.get("bytesReceived") as? Number)?.toLong() ?: 0
+        val dt = ts - lastTs
+        val txK = if (lastTs > 0 && dt > 0) ((tx - lastTx) * 8 / dt).toLong() else 0
+        val rxK = if (lastTs > 0 && dt > 0) ((rx - lastRx) * 8 / dt).toLong() else 0
+        lastTx = tx; lastRx = rx; lastTs = ts
+        fun num(s: RTCStats?, k: String) = (s?.members?.get(k) as? Number)?.toDouble() ?: 0.0
+        val st = aec?.stats()
+        val s = _stats.value.copy(
+            sendRes = "${num(out, "frameWidth").toInt()}×${num(out, "frameHeight").toInt()}",
+            sendFps = num(out, "framesPerSecond"), sendKbps = txK,
+            recvRes = "${num(inn, "frameWidth").toInt()}×${num(inn, "frameHeight").toInt()}",
+            recvFps = num(inn, "framesPerSecond"), recvKbps = rxK,
+            rttMs = num(pair, "currentRoundTripTime") * 1000,
+            encoder = out?.members?.get("encoderImplementation")?.toString() ?: "-",
+            decoder = inn?.members?.get("decoderImplementation")?.toString() ?: "-",
+            qualityLimit = out?.members?.get("qualityLimitationReason")?.toString() ?: "-",
+            erl = st?.erl ?: 0.0, erle = st?.erle ?: 0.0, aecDelayMs = st?.delayMs ?: 0.0,
+        )
+        _stats.value = s
+        DiagLog.i("MEDIA", "call_stats", mapOf(
+            "ice" to s.ice, "send" to s.sendRes, "sendFps" to "%.0f".format(s.sendFps), "txKbps" to s.sendKbps,
+            "recv" to s.recvRes, "recvFps" to "%.0f".format(s.recvFps), "rxKbps" to s.recvKbps,
+            "rttMs" to "%.0f".format(s.rttMs), "enc" to s.encoder, "dec" to s.decoder, "limit" to s.qualityLimit,
+            "erl" to "%.1f".format(s.erl), "erle" to "%.1f".format(s.erle), "aecDelayMs" to "%.0f".format(s.aecDelayMs),
+        ))
+    }
+}
