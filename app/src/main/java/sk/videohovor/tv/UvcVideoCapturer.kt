@@ -6,6 +6,7 @@ import android.os.Looper
 import org.webrtc.CapturerObserver
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoCapturer
+import org.webrtc.VideoFrame
 
 /**
  * Most medzi USB kamerou (UvcCameraController) a WebRTC.
@@ -34,8 +35,18 @@ class UvcVideoCapturer(
         sth.setTextureSize(width, height)
         sth.startListening { frame ->
             main.post { camera.onFrame() }
-            probe.onFrame(frame)
-            observer?.onFrameCaptured(frame)
+            // Textúru kamery (OES) prevedieme do pamäte (I420) HNEĎ, v tom istom GL vlákne.
+            // Čítanie tej istej textúry neskôr z iných kontextov (enkodér, náhľad) dávalo na Tegre
+            // občas čierny obraz → blikanie. Probe číta v tomto vlákne a videl vždy čistý obraz.
+            val i420 = frame.buffer.toI420()
+            if (i420 == null) {
+                DiagLog.w("MEDIA", "to_i420_failed")
+                return@startListening
+            }
+            val cpuFrame = VideoFrame(i420, frame.rotation, frame.timestampNs)
+            probe.onFrame(cpuFrame)
+            observer?.onFrameCaptured(cpuFrame)
+            cpuFrame.release()
         }
         main.post { camera.setSurface(sth.surfaceTexture) }
         observer?.onCapturerStarted(true)
