@@ -1,0 +1,415 @@
+package sk.videohovor.tv
+
+import android.graphics.SurfaceTexture
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbDevice
+import android.os.Handler
+import android.os.Looper
+import com.herohan.uvcapp.CameraHelper
+import com.herohan.uvcapp.ICameraHelper
+import com.serenegiant.usb.Size
+import com.serenegiant.usb.UVCCamera
+import com.serenegiant.usb.UVCParam
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * USB (UVC) kamera priamo cez libuvc — `UvcSource` z návrhu architektúry (A5).
+ *
+ * - otvorí kameru v 1080p30 MJPEG (NFR5),
+ * - stráži, či chodia snímky (watchdog), a sama sa zotavuje v krokoch (NFR6):
+ *   1) reštart náhľadu → 2) zatvoriť/otvoriť kameru → 3) úplný reset USB spojenia,
+ * - záťažový test opakovaného otvárania (kritický moment z Duo).
+ *
+ * Všetky callbacky a volania bežia na hlavnom vlákne.
+ */
+class UvcCameraController {
+
+    enum class State { STOPPED, WAITING_DEVICE, OPENING, STREAMING, RECOVERING, ERROR }
+
+    data class Status(
+        val state: State = State.STOPPED,
+        val device: String = "-",
+        val size: String = "-",
+        val fps: Float = 0f,
+        val firstFrameMs: Long = -1,
+        val frames: Long = 0,
+        val recoveries: Int = 0,
+        val message: String = "",
+        val openSeq: Int = 0,
+        val firstFrameSeq: Int = 0,
+    )
+
+    private val _status = MutableStateFlow(Status())
+    val status: StateFlow<Status> = _status
+
+    private val main = Handler(Looper.getMainLooper())
+    private var helper: ICameraHelper? = null
+    private var device: UsbDevice? = null
+    private var surface: SurfaceTexture? = null
+    private var surfaceAttached = false
+    private var chosen: Size? = null
+
+    private var wantRunning = false
+    private var stressRunning = false
+    private var openRequestedAt = 0L
+    private var lastFrameAt = 0L
+    private var fpsWindowStart = 0L
+    private var fpsWindowFrames = 0
+    private var lastFpsLogAt = 0L
+    private var recoveryStep = 0
+    private var closeWaiter: CompletableDeferred<Unit>? = null
+
+    private fun update(block: Status.() -> Status) {
+        _status.value = _status.value.block()
+    }
+
+    // ---------------------------------------------------------------- verejné API
+
+    fun start() {
+        if (wantRunning) return
+        wantRunning = true
+        recoveryStep = 0
+        DiagLog.i("CAMERA", "start")
+        createHelperAndSelect()
+        main.postDelayed(watchdog, WATCHDOG_MS)
+    }
+
+    fun stop() {
+        if (!wantRunning) return
+        wantRunning = false
+        main.removeCallbacks(watchdog)
+        releaseHelper()
+        update { Status(state = State.STOPPED) }
+        DiagLog.i("CAMERA", "stop")
+    }
+
+    /** UI odovzdá SurfaceTexture z TextureView (alebo null, keď zanikne). */
+    fun setSurface(st: SurfaceTexture?) {
+        if (st == null) {
+            detachSurface()
+            surface = null
+            return
+        }
+        surface = st
+        val h = helper ?: return
+        if (h.isCameraOpened && !surfaceAttached) attachSurfaceAndStart()
+    }
+
+    /** Volá UI pri každom novom snímku (TextureView.onSurfaceTextureUpdated). */
+    fun onFrame() {
+        val now = System.currentTimeMillis()
+        val s = _status.value
+        if (s.firstFrameSeq < s.openSeq) {
+            val ms = now - openRequestedAt
+            DiagLog.i("CAMERA", "first_frame", mapOf("ms" to ms, "seq" to s.openSeq, "size" to s.size))
+            update { copy(state = State.STREAMING, firstFrameMs = ms, firstFrameSeq = openSeq, message = "") }
+            if (recoveryStep > 0) DiagLog.i("CAMERA", "recovered", mapOf("afterStep" to recoveryStep))
+            recoveryStep = 0
+            fpsWindowStart = now
+            fpsWindowFrames = 0
+        }
+        lastFrameAt = now
+        fpsWindowFrames++
+        val elapsed = now - fpsWindowStart
+        if (elapsed >= 1000) {
+            val fps = fpsWindowFrames * 1000f / elapsed
+            update { copy(fps = fps, frames = frames + fpsWindowFrames) }
+            fpsWindowStart = now
+            fpsWindowFrames = 0
+            if (now - lastFpsLogAt > 10_000) {
+                DiagLog.i("CAMERA", "fps", mapOf("fps" to "%.1f".format(fps), "size" to _status.value.size))
+                lastFpsLogAt = now
+            }
+        }
+    }
+
+    /**
+     * Záťažový test: [cycles]× zatvoriť a znovu otvoriť kameru, zmerať čas do prvého snímku.
+     * Simuluje „štart hovoru“, pri ktorom kamera s Duo občas nenabehla.
+     */
+    suspend fun stressTest(cycles: Int, progress: (String) -> Unit): String {
+        if (_status.value.state != State.STREAMING) return "Kamera nebeží — najprv spustite náhľad."
+        stressRunning = true
+        DiagLog.i("CAMERA", "stress_start", mapOf("cycles" to cycles))
+        val times = mutableListOf<Long>()
+        var fails = 0
+        try {
+            for (i in 1..cycles) {
+                val h = helper ?: break
+                val waiter = CompletableDeferred<Unit>()
+                closeWaiter = waiter
+                detachSurface()
+                h.stopPreview()
+                h.closeCamera()
+                withTimeoutOrNull(3000) { waiter.await() }
+                    ?: DiagLog.w("CAMERA", "stress_close_timeout", mapOf("cycle" to i))
+                delay(300)
+                val seq = openCamera()
+                val ok = withTimeoutOrNull(5000) { status.first { it.firstFrameSeq >= seq } } != null
+                if (ok) {
+                    times += _status.value.firstFrameMs
+                } else {
+                    fails++
+                    DiagLog.e("CAMERA", "stress_open_failed", mapOf("cycle" to i))
+                    // Rovnaký postup ako pri hovore: úplný reset a pokračujeme.
+                    releaseHelper()
+                    delay(1000)
+                    createHelperAndSelect()
+                    withTimeoutOrNull(8000) { status.first { it.state == State.STREAMING } }
+                }
+                progress("Cyklus $i/$cycles — OK ${times.size}, zlyhaní $fails" +
+                    (times.lastOrNull()?.let { ", posledný štart $it ms" } ?: ""))
+            }
+        } finally {
+            stressRunning = false
+            closeWaiter = null
+        }
+        val summary = if (times.isEmpty()) {
+            "Záťažový test: 0/$cycles úspešných."
+        } else {
+            "Záťažový test: ${times.size}/$cycles OK, zlyhaní $fails; štart kamery " +
+                "min ${times.min()} / priemer ${times.average().toLong()} / max ${times.max()} ms"
+        }
+        DiagLog.i("CAMERA", "stress_done", mapOf(
+            "ok" to times.size, "fail" to fails,
+            "minMs" to times.minOrNull(), "avgMs" to times.takeIf { it.isNotEmpty() }?.average()?.toLong(),
+            "maxMs" to times.maxOrNull(),
+        ))
+        return summary
+    }
+
+    // ---------------------------------------------------------------- interné
+
+    private val callback = object : ICameraHelper.StateCallback {
+        override fun onAttach(device: UsbDevice?) {
+            device ?: return
+            DiagLog.i("CAMERA", "usb_attach", devInfo(device))
+            if (wantRunning && this@UvcCameraController.device == null && isUvc(device)) select(device)
+        }
+
+        override fun onDeviceOpen(device: UsbDevice?, isFirstOpen: Boolean) {
+            DiagLog.i("CAMERA", "device_open", mapOf("firstOpen" to isFirstOpen))
+            openCamera()
+        }
+
+        override fun onCameraOpen(device: UsbDevice?) {
+            DiagLog.i("CAMERA", "camera_open")
+            onCameraOpened()
+        }
+
+        override fun onCameraClose(device: UsbDevice?) {
+            DiagLog.i("CAMERA", "camera_close")
+            surfaceAttached = false
+            closeWaiter?.complete(Unit)
+        }
+
+        override fun onDeviceClose(device: UsbDevice?) {
+            DiagLog.i("CAMERA", "device_close")
+        }
+
+        override fun onDetach(device: UsbDevice?) {
+            DiagLog.w("CAMERA", "usb_detach", device?.let { devInfo(it) } ?: emptyMap())
+            if (device != null && device.deviceName == this@UvcCameraController.device?.deviceName) {
+                this@UvcCameraController.device = null
+                surfaceAttached = false
+                update { copy(state = State.WAITING_DEVICE, device = "-", fps = 0f, message = "Kamera bola odpojená — čakám na pripojenie") }
+            }
+        }
+
+        override fun onCancel(device: UsbDevice?) {
+            DiagLog.e("CAMERA", "usb_permission_denied")
+            update { copy(state = State.ERROR, message = "Povolenie pre USB kameru bolo zamietnuté") }
+        }
+    }
+
+    private fun createHelperAndSelect() {
+        val h = CameraHelper()
+        h.setStateCallback(callback)
+        helper = h
+        val list = h.deviceList.orEmpty()
+        DiagLog.i("CAMERA", "device_list", mapOf("count" to list.size, "uvc" to list.count { isUvc(it) }))
+        val cam = list.filter { isUvc(it) }.sortedByDescending { it.vendorId == LOGITECH }.firstOrNull()
+        if (cam != null) {
+            select(cam)
+        } else {
+            update { copy(state = State.WAITING_DEVICE, message = "Pripojte USB kameru") }
+        }
+    }
+
+    private fun select(d: UsbDevice) {
+        device = d
+        update { copy(state = State.OPENING, device = "%04x:%04x %s".format(d.vendorId, d.productId, d.productName ?: "")) }
+        DiagLog.i("CAMERA", "select", devInfo(d))
+        helper?.selectDevice(d)
+    }
+
+    /** Požiada o otvorenie kamery; vráti poradové číslo pokusu (pre meranie prvého snímku). */
+    private fun openCamera(): Int {
+        openRequestedAt = System.currentTimeMillis()
+        update { copy(openSeq = openSeq + 1, state = State.OPENING) }
+        val param = chosen?.let { UVCParam(it, 0) } ?: UVCParam()
+        DiagLog.i("CAMERA", "open_request", mapOf("seq" to _status.value.openSeq, "size" to chosen?.let { sizeStr(it) }))
+        helper?.openCamera(param)
+        return _status.value.openSeq
+    }
+
+    private fun onCameraOpened() {
+        val h = helper ?: return
+        val sizes = runCatching { h.supportedSizeList.orEmpty() }.getOrElse { emptyList() }
+        DiagLog.i("CAMERA", "supported_sizes", mapOf("sizes" to sizes.joinToString(", ") { sizeStr(it) }))
+        val pick = pick1080(sizes)
+        if (pick != null) {
+            val current = runCatching { h.previewSize }.getOrNull()
+            if (current == null || !sameSize(current, pick)) h.previewSize = pick
+            chosen = pick
+            update { copy(size = sizeStr(pick)) }
+        }
+        logControls()
+        attachSurfaceAndStart()
+    }
+
+    private fun attachSurfaceAndStart() {
+        val h = helper ?: return
+        val st = surface ?: run {
+            DiagLog.i("CAMERA", "waiting_for_surface")
+            return
+        }
+        chosen?.let { st.setDefaultBufferSize(it.width, it.height) }
+        h.addSurface(st, false)
+        surfaceAttached = true
+        h.startPreview()
+        DiagLog.i("CAMERA", "preview_start")
+    }
+
+    private fun detachSurface() {
+        val st = surface ?: return
+        if (surfaceAttached) {
+            runCatching { helper?.removeSurface(st) }
+            surfaceAttached = false
+        }
+    }
+
+    private fun releaseHelper() {
+        val h = helper ?: return
+        runCatching {
+            detachSurface()
+            if (h.isCameraOpened) {
+                h.stopPreview()
+                h.closeCamera()
+            }
+            h.release()
+        }.onFailure { DiagLog.e("CAMERA", "release_failed", error = it) }
+        helper = null
+        device = null
+        surfaceAttached = false
+    }
+
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!wantRunning) return
+            if (!stressRunning) check()
+            main.postDelayed(this, WATCHDOG_MS)
+        }
+
+        private fun check() {
+            val now = System.currentTimeMillis()
+            when (_status.value.state) {
+                State.OPENING, State.RECOVERING ->
+                    if (surfaceAttached && now - openRequestedAt > FIRST_FRAME_TIMEOUT_MS) recover("no_first_frame")
+                State.STREAMING ->
+                    if (now - lastFrameAt > FRAME_GAP_TIMEOUT_MS) recover("frames_stopped")
+                else -> Unit
+            }
+        }
+    }
+
+    private fun recover(reason: String) {
+        recoveryStep++
+        DiagLog.w("CAMERA", "recover", mapOf("reason" to reason, "step" to recoveryStep))
+        update { copy(state = State.RECOVERING, recoveries = recoveries + 1, fps = 0f, message = "Kamera neodpovedá — skúšam znova (krok $recoveryStep)") }
+        val h = helper
+        when (recoveryStep) {
+            1 -> {
+                // 1) reštart náhľadu
+                openRequestedAt = System.currentTimeMillis()
+                update { copy(openSeq = openSeq + 1) }
+                runCatching { h?.stopPreview(); h?.startPreview() }
+            }
+            2 -> {
+                // 2) zatvoriť a znovu otvoriť kameru
+                detachSurface()
+                runCatching { h?.stopPreview(); h?.closeCamera() }
+                openRequestedAt = System.currentTimeMillis()
+                main.postDelayed({ if (wantRunning) openCamera() }, 500)
+            }
+            3 -> {
+                // 3) úplný reset USB spojenia
+                releaseHelper()
+                openRequestedAt = System.currentTimeMillis()
+                main.postDelayed({ if (wantRunning) createHelperAndSelect() }, 1000)
+            }
+            else -> {
+                DiagLog.e("CAMERA", "recover_gave_up", mapOf("reason" to reason))
+                update { copy(state = State.ERROR, message = "Kamera neodpovedá ani po resete. Odpojte a pripojte kameru.") }
+            }
+        }
+    }
+
+    private fun logControls() {
+        val c = runCatching { helper?.getUVCControl() }.getOrNull() ?: run {
+            DiagLog.w("CAMERA", "uvc_control_unavailable")
+            return
+        }
+        runCatching {
+            DiagLog.i("CAMERA", "uvc_controls", mapOf(
+                "focusAutoSupported" to c.isFocusAutoEnable(),
+                "focusAuto" to c.getFocusAuto(),
+                "focusAbsSupported" to c.isFocusAbsoluteEnable(),
+                "focusAbs" to c.getFocusAbsolute(),
+                "aeModeSupported" to c.isAutoExposureModeEnable(),
+                "aeMode" to c.getAutoExposureMode(),
+            ))
+        }.onFailure { DiagLog.w("CAMERA", "uvc_controls_read_failed", mapOf("error" to it.toString())) }
+    }
+
+    private fun pick1080(sizes: List<Size>): Size? {
+        if (sizes.isEmpty()) return null
+        val full = sizes.filter { it.width == 1920 && it.height == 1080 }
+        return full.firstOrNull { it.type == UVCCamera.UVC_VS_FRAME_MJPEG }
+            ?: full.firstOrNull()
+            ?: sizes.filter { it.type == UVCCamera.UVC_VS_FRAME_MJPEG }.maxByOrNull { it.width * it.height }
+            ?: sizes.maxByOrNull { it.width * it.height }
+    }
+
+    private fun sameSize(a: Size, b: Size) =
+        a.width == b.width && a.height == b.height && a.type == b.type && a.fps == b.fps
+
+    private fun sizeStr(s: Size): String {
+        val fmt = when (s.type) {
+            UVCCamera.UVC_VS_FRAME_MJPEG -> "MJPEG"
+            UVCCamera.UVC_VS_FRAME_UNCOMPRESSED -> "YUYV"
+            else -> "t${s.type}"
+        }
+        return "$fmt ${s.width}x${s.height}@${s.fps}"
+    }
+
+    private fun isUvc(d: UsbDevice) =
+        (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_VIDEO }
+
+    private fun devInfo(d: UsbDevice) = mapOf(
+        "vid" to "%04x".format(d.vendorId), "pid" to "%04x".format(d.productId),
+        "name" to d.productName, "path" to d.deviceName,
+    )
+
+    companion object {
+        private const val LOGITECH = 0x046d
+        private const val WATCHDOG_MS = 500L
+        private const val FIRST_FRAME_TIMEOUT_MS = 4000L
+        private const val FRAME_GAP_TIMEOUT_MS = 2000L
+    }
+}

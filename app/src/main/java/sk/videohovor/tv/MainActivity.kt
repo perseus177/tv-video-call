@@ -1,0 +1,393 @@
+package sk.videohovor.tv
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
+import android.os.Bundle
+import android.view.TextureView
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.launch
+
+private val BgDark = Color(0xFF101820)
+private val BgSidebar = Color(0xFF1B2A41)
+private val Accent = Color(0xFF4FC3F7)
+private val Selected = Color(0xFF2E4A6B)
+private val Ok = Color(0xFF66BB6A)
+private val Warn = Color(0xFFFFB74D)
+private val Bad = Color(0xFFE57373)
+
+enum class Screen { CALL, CAMERA, INFO, LOG }
+
+class MainActivity : ComponentActivity() {
+
+    private val camera = UvcCameraController()
+    private lateinit var mic: MicMeter
+    private val permissionsGranted = mutableStateOf(false)
+
+    private val permLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        DiagLog.i("SYSTEM", "permissions", result.mapKeys { it.key.substringAfterLast('.') })
+        permissionsGranted.value = hasPermissions()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        mic = MicMeter(applicationContext)
+        permissionsGranted.value = hasPermissions()
+        if (!permissionsGranted.value) requestPermissions()
+        setContent {
+            AppUi(
+                camera = camera,
+                mic = mic,
+                granted = permissionsGranted.value,
+                onRequestPermissions = { requestPermissions() },
+            )
+        }
+    }
+
+    override fun onDestroy() {
+        camera.stop()
+        mic.stop()
+        super.onDestroy()
+    }
+
+    private fun hasPermissions() = PERMISSIONS.all {
+        checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestPermissions() = permLauncher.launch(PERMISSIONS)
+
+    companion object {
+        private val PERMISSIONS = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+    }
+}
+
+@Composable
+fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onRequestPermissions: () -> Unit) {
+    var screen by remember { mutableStateOf(Screen.CAMERA) }
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+
+    MaterialTheme(colorScheme = darkColorScheme()) {
+        Row(Modifier.fillMaxSize().background(BgDark)) {
+            // ------------------------------------------------ SIDEBAR (UI1, UI9)
+            Column(
+                Modifier.width(220.dp).fillMaxHeight().background(BgSidebar).padding(16.dp)
+            ) {
+                Text("Videohovor", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(20.dp))
+                SidebarItem("Volať Rodičia", screen == Screen.CALL) { screen = Screen.CALL }
+                SidebarItem("Test kamery", screen == Screen.CAMERA, Modifier.focusRequester(firstFocus)) {
+                    screen = Screen.CAMERA
+                }
+                SidebarItem("Info o zariadení", screen == Screen.INFO) { screen = Screen.INFO }
+                SidebarItem("Diagnostika", screen == Screen.LOG) { screen = Screen.LOG }
+                Spacer(Modifier.weight(1f))
+                Text("verzia ${BuildConfig.VERSION_NAME}", color = Color.Gray, fontSize = 13.sp)
+            }
+            // ------------------------------------------------ STRED
+            Box(Modifier.weight(1f).fillMaxHeight().padding(24.dp)) {
+                when (screen) {
+                    Screen.CALL -> CallPlaceholder()
+                    Screen.CAMERA -> CameraTestScreen(camera, mic, granted, onRequestPermissions)
+                    Screen.INFO -> InfoScreen()
+                    Screen.LOG -> LogScreen()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SidebarItem(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    Box(
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    focused -> Accent
+                    selected -> Selected
+                    else -> Color.Transparent
+                }
+            )
+            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Text(text, color = if (focused) Color.Black else Color.White, fontSize = 17.sp,
+            fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Normal)
+    }
+}
+
+@Composable
+fun TvButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (focused) Accent else Selected)
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(text, color = when {
+            !enabled -> Color.Gray
+            focused -> Color.Black
+            else -> Color.White
+        }, fontSize = 15.sp)
+    }
+}
+
+@Composable
+fun CallPlaceholder() {
+    Column {
+        Text("Volať Rodičia", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Volanie príde v ďalšom kroku prototypu.\nTeraz overujeme kameru, mikrofón, zvuk a výkon Shieldu (Test kamery).",
+            color = Color.LightGray, fontSize = 17.sp,
+        )
+    }
+}
+
+@Composable
+fun CameraTestScreen(
+    camera: UvcCameraController,
+    mic: MicMeter,
+    granted: Boolean,
+    onRequestPermissions: () -> Unit,
+) {
+    if (!granted) {
+        Column {
+            Text("Chýba povolenie pre kameru a mikrofón.", color = Warn, fontSize = 18.sp)
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.width(260.dp)) { TvButton("Povoliť", onClick = onRequestPermissions) }
+        }
+        return
+    }
+
+    // Kamera a mikrofón bežia len keď je appka na obrazovke (po návrate sa znovu spustia).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> { camera.start(); mic.start() }
+                Lifecycle.Event.ON_STOP -> { camera.stop(); mic.stop() }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            camera.stop()
+            mic.stop()
+        }
+    }
+
+    val cs by camera.status.collectAsState()
+    val ms by mic.status.collectAsState()
+    val scope = rememberCoroutineScope()
+    var stressText by remember { mutableStateOf("") }
+    var stressRunning by remember { mutableStateOf(false) }
+
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        // ---------------------------------------------- živý náhľad (UI2)
+        Column(Modifier.weight(1f)) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = camera.setSurface(st)
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    camera.setSurface(null)
+                                    return true
+                                }
+                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = camera.onFrame()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (cs.state != UvcCameraController.State.STREAMING) {
+                    Text(
+                        cs.message.ifEmpty { stateText(cs.state) },
+                        color = Color.White, fontSize = 18.sp,
+                        modifier = Modifier.align(Alignment.Center).background(Color(0xAA000000)).padding(12.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            // ------------------------------------------ mikrofón (UI3)
+            MicBar(ms)
+        }
+
+        // ---------------------------------------------- stav + tlačidlá
+        Column(Modifier.width(250.dp)) {
+            Text("Kamera", color = Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Stat("Stav", stateText(cs.state), when (cs.state) {
+                UvcCameraController.State.STREAMING -> Ok
+                UvcCameraController.State.ERROR -> Bad
+                else -> Warn
+            })
+            Stat("Zariadenie", cs.device)
+            Stat("Formát", cs.size)
+            Stat("Snímky/s", "%.1f".format(cs.fps), if (cs.fps >= 28f) Ok else if (cs.fps > 0) Warn else Color.White)
+            Stat("Štart kamery", if (cs.firstFrameMs >= 0) "${cs.firstFrameMs} ms" else "-")
+            Stat("Zotavení", cs.recoveries.toString(), if (cs.recoveries == 0) Color.White else Warn)
+            Spacer(Modifier.height(12.dp))
+            TvButton("🔊 Testovací tón") { TestTone.play() }
+            TvButton(if (stressRunning) "Záťažový test beží…" else "Záťažový test 30×", enabled = !stressRunning) {
+                stressRunning = true
+                scope.launch {
+                    stressText = camera.stressTest(30) { stressText = it }
+                    stressRunning = false
+                }
+            }
+            if (stressText.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(stressText, color = Color.LightGray, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun MicBar(ms: MicStatus) {
+    val fraction = ((ms.levelDb + 60f) / 60f).coerceIn(0f, 1f)
+    val label = when {
+        !ms.running -> ms.message.ifEmpty { "Mikrofón nebeží" }
+        !ms.receivingData -> "Žiadne dáta z mikrofónu!"
+        ms.levelDb > -50f -> "Prijíma zvuk"
+        else -> "Ticho"
+    }
+    val color = when {
+        !ms.running || !ms.receivingData -> Bad
+        ms.levelDb > -50f -> Ok
+        else -> Color.Gray
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("🎤", fontSize = 18.sp)
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f).height(16.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A3A50))) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(color))
+        }
+        Spacer(Modifier.width(10.dp))
+        Text("$label  (%.0f dB)".format(ms.levelDb), color = color, fontSize = 15.sp)
+    }
+    Text("Mikrofón: ${ms.device}", color = Color.Gray, fontSize = 12.sp)
+}
+
+@Composable
+fun Stat(name: String, value: String, color: Color = Color.White) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(name, color = Color.Gray, fontSize = 14.sp, modifier = Modifier.width(100.dp))
+        Text(value, color = color, fontSize = 14.sp)
+    }
+}
+
+fun stateText(s: UvcCameraController.State) = when (s) {
+    UvcCameraController.State.STOPPED -> "Zastavená"
+    UvcCameraController.State.WAITING_DEVICE -> "Čakám na kameru"
+    UvcCameraController.State.OPENING -> "Otváram kameru…"
+    UvcCameraController.State.STREAMING -> "Beží"
+    UvcCameraController.State.RECOVERING -> "Obnovujem…"
+    UvcCameraController.State.ERROR -> "Chyba"
+}
+
+@Composable
+fun InfoScreen() {
+    val ctx = LocalContext.current
+    val lines = remember { DeviceInfo.collect(ctx).lines() }
+    TextLines("Info o zariadení", lines)
+}
+
+@Composable
+fun LogScreen() {
+    val recent by DiagLog.recent.collectAsState()
+    TextLines("Diagnostika (posledné udalosti)", recent.reversed())
+}
+
+/** Zoznam riadkov, ktorým sa dá na TV listovať šípkami (každý riadok je fokusovateľný). */
+@Composable
+fun TextLines(title: String, lines: List<String>) {
+    Column {
+        Text(title, color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        LazyColumn {
+            items(lines) { line ->
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                Text(
+                    line,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (focused) Selected else Color.Transparent)
+                        .focusable(interactionSource = interaction)
+                        .padding(vertical = 1.dp),
+                )
+            }
+        }
+    }
+}
