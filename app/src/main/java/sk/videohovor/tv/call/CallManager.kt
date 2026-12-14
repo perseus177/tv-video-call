@@ -86,12 +86,13 @@ object CallManager : CallListener {
     }
 
     fun call(contactId: String) {
+        DiagLog.i("UI", "press_call", mapOf("contact" to contactId))
         val s = signaling ?: return DiagLog.w("CALL", "call_without_signaling")
         s.call(contactId)
     }
-    fun accept() = signaling?.accept()
-    fun reject() = signaling?.reject()
-    fun hangup() = signaling?.hangup()
+    fun accept() { DiagLog.i("UI", "press_accept"); signaling?.accept() }
+    fun reject() { DiagLog.i("UI", "press_reject"); signaling?.reject() }
+    fun hangup() { DiagLog.i("UI", "press_hangup", mapOf("state" to _ui.value.state.name)); signaling?.hangup() }
 
     /** UI odovzdá renderery, keď sa zobrazí obrazovka hovoru. */
     fun attachRenderers(local: TextureViewRenderer, remote: SurfaceViewRenderer) {
@@ -109,6 +110,8 @@ object CallManager : CallListener {
     }
 
     private fun applyState(state: CallState, info: CallInfo?, reason: String?) {
+        // ID hovoru do všetkých záznamov už od zazvonenia (NFR9: logy oboch strán sa dajú spojiť)
+        if (info != null) DiagLog.callId = info.callId
         when (state) {
             CallState.INCOMING_RINGING -> ringer.start(Ringer.Kind.RING)
             CallState.OUTGOING_RINGING -> ringer.start(Ringer.Kind.RINGBACK)
@@ -121,6 +124,8 @@ object CallManager : CallListener {
             _media.value?.stop()
             _media.value = null
         }
+        if (state == CallState.ENDED) DiagLog.i("CALL", "call_ended", mapOf("reason" to reason, "text" to endText(reason, info)))
+        if (state == CallState.IDLE) DiagLog.callId = null
         _ui.value = when (state) {
             CallState.ENDED -> Ui(state, info, endText(reason, info), System.currentTimeMillis())
             CallState.IDLE -> _ui.value.copy(state = state, info = null) // ponechá endMessage
@@ -155,11 +160,13 @@ class Ringer {
 
     fun start(kind: Kind) {
         stop()
+        DiagLog.i("AUDIO", "ringer_start", mapOf("kind" to kind.name))
         running = true
         thread = Thread({ loop(kind) }, "ringer").apply { isDaemon = true; start() }
     }
 
     fun stop() {
+        if (thread != null) DiagLog.i("AUDIO", "ringer_stop")
         running = false
         thread?.interrupt()
         thread = null

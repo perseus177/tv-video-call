@@ -47,6 +47,8 @@ data class MediaStats(
     val rttMs: Double = 0.0, val encoder: String = "-", val decoder: String = "-",
     val qualityLimit: String = "-",
     val erl: Double = 0.0, val erle: Double = 0.0, val aecDelayMs: Double = 0.0,
+    val micLevel: Double = 0.0, val playLevel: Double = 0.0, val audioJbMs: Double = 0.0,
+    val audioRxKbps: Long = 0, val framesDropped: Long = 0,
 )
 
 /**
@@ -86,6 +88,8 @@ class CallMedia(
 
     // rozdiely pre bitrate
     private var lastTx = 0L; private var lastRx = 0L; private var lastTs = 0.0
+    private var lastARx = 0L; private var lastAjb = 0.0; private var lastAjbN = 0L
+    private val recvProbe = sk.videohovor.tv.FrameProbe("RECEIVE")
 
     fun start(local: TextureViewRenderer, remote: SurfaceViewRenderer) {
         if (running) return
@@ -250,7 +254,11 @@ class CallMedia(
         override fun onRenegotiationNeeded() = Unit
         override fun onTrack(t: RtpTransceiver) {
             when (val track = t.receiver.track()) {
-                is VideoTrack -> { remoteRenderer?.let { track.addSink(it) }; DiagLog.i("CALL", "remote_video") }
+                is VideoTrack -> {
+                    remoteRenderer?.let { track.addSink(it) }
+                    track.addSink { f -> recvProbe.onFrame(f) } // čierne snímky / medzery (NFR9)
+                    DiagLog.i("CALL", "remote_video")
+                }
                 is AudioTrack -> { track.setEnabled(true); DiagLog.i("CALL", "remote_audio") }
             }
         }
@@ -311,6 +319,14 @@ class CallMedia(
         val rxK = if (lastTs > 0 && dt > 0) ((rx - lastRx) * 8 / dt).toLong() else 0
         lastTx = tx; lastRx = rx; lastTs = ts
         fun num(s: RTCStats?, k: String) = (s?.members?.get(k) as? Number)?.toDouble() ?: 0.0
+        val aSrc = all.firstOrNull { it.type == "media-source" && it.members["kind"] == "audio" }
+        val aIn = all.firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "audio" }
+        val aRx = (aIn?.members?.get("bytesReceived") as? Number)?.toLong() ?: 0
+        val aRxK = if (dt > 0 && lastARx > 0) ((aRx - lastARx) * 8 / dt).toLong() else 0
+        lastARx = aRx
+        val jb = num(aIn, "jitterBufferDelay"); val jbN = (aIn?.members?.get("jitterBufferEmittedCount") as? Number)?.toLong() ?: 0
+        val ajbMs = if (jbN > lastAjbN) (jb - lastAjb) * 1000 / (jbN - lastAjbN) else _stats.value.audioJbMs
+        lastAjb = jb; lastAjbN = jbN
         val st = aec?.stats()
         val s = _stats.value.copy(
             sendRes = "${num(out, "frameWidth").toInt()}×${num(out, "frameHeight").toInt()}",
@@ -322,6 +338,8 @@ class CallMedia(
             decoder = inn?.members?.get("decoderImplementation")?.toString() ?: "-",
             qualityLimit = out?.members?.get("qualityLimitationReason")?.toString() ?: "-",
             erl = st?.erl ?: 0.0, erle = st?.erle ?: 0.0, aecDelayMs = st?.delayMs ?: 0.0,
+            micLevel = num(aSrc, "audioLevel"), playLevel = num(aIn, "audioLevel"), audioJbMs = ajbMs,
+            audioRxKbps = aRxK, framesDropped = num(inn, "framesDropped").toLong(),
         )
         _stats.value = s
         DiagLog.i("MEDIA", "call_stats", mapOf(
@@ -329,6 +347,12 @@ class CallMedia(
             "recv" to s.recvRes, "recvFps" to "%.0f".format(s.recvFps), "rxKbps" to s.recvKbps,
             "rttMs" to "%.0f".format(s.rttMs), "enc" to s.encoder, "dec" to s.decoder, "limit" to s.qualityLimit,
             "erl" to "%.1f".format(s.erl), "erle" to "%.1f".format(s.erle), "aecDelayMs" to "%.0f".format(s.aecDelayMs),
+            "dropped" to s.framesDropped,
+        ))
+        DiagLog.i("AUDIO", "call_audio", mapOf(
+            "mic" to "%.3f".format(s.micLevel), "play" to "%.3f".format(s.playLevel),
+            "jbMs" to "%.0f".format(s.audioJbMs), "rxKbps" to s.audioRxKbps,
+            "aecRender" to st?.renderFrames, "aecCapture" to st?.captureFrames, "aecErr" to st?.lastError,
         ))
     }
 }
