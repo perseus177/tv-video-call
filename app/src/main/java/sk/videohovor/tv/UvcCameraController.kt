@@ -43,7 +43,7 @@ class UvcCameraController {
         val openSeq: Int = 0,
         val firstFrameSeq: Int = 0,
         /** true = plynulosť (fps sa neznižuje), false = jas (kamera smie znížiť fps pri slabom svetle). */
-        val fpsLocked: Boolean = true,
+        val fpsLocked: Boolean = false,
     )
 
     private val _status = MutableStateFlow(Status())
@@ -55,7 +55,11 @@ class UvcCameraController {
     private var surface: SurfaceTexture? = null
     private var surfaceAttached = false
     private var previewStarted = false
-    private var lockFps = true
+    /**
+     * Predvolene NIE: kamera si fps volí sama (pri svetle 30, v tme 15 s dlhšou expozíciou).
+     * Overené 2026-12-14 na TV: 30 fps v tme = zosilnený a rozmazaný obraz, 15 fps vyzerá lepšie.
+     */
+    private var lockFps = false
     private var chosen: Size? = null
 
     private var wantRunning = false
@@ -404,9 +408,8 @@ class UvcCameraController {
     }
 
     /**
-     * C920 pri slabšom svetle predlžuje expozíciu a zníži fps na polovicu (overené: večer 15 fps,
-     * po rozsvietení 30 fps). Pre plynulý hovor (NFR5) zakážeme meniť fps kvôli expozícii
-     * (UVC Auto-Exposure Priority = 0). Jas pri slabom svetle potom rieši gain / úprava podľa tvárí (FR7).
+     * UVC Auto-Exposure Priority: 1 = kamera smie pri slabom svetle znížiť fps (predĺžiť expozíciu),
+     * 0 = drží 30 fps. Nastavuje sa vždy explicitne, lebo C920 si hodnotu pamätá aj po reštarte appky.
      */
     private fun lockFrameRate() {
         val c = runCatching { helper?.getUVCControl() }.getOrNull() ?: return
