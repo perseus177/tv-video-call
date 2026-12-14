@@ -270,6 +270,7 @@ class UvcCameraController {
             update { copy(size = sizeStr(pick)) }
         }
         logControls()
+        lockFrameRate()
         attachSurfaceAndStart()
     }
 
@@ -375,6 +376,24 @@ class UvcCameraController {
                 "aeMode" to c.getAutoExposureMode(),
             ))
         }.onFailure { DiagLog.w("CAMERA", "uvc_controls_read_failed", mapOf("error" to it.toString())) }
+    }
+
+    /**
+     * C920 pri slabšom svetle predlžuje expozíciu a zníži fps na polovicu (overené: večer 15 fps,
+     * po rozsvietení 30 fps). Pre plynulý hovor (NFR5) zakážeme meniť fps kvôli expozícii
+     * (UVC Auto-Exposure Priority = 0). Jas pri slabom svetle potom rieši gain / úprava podľa tvárí (FR7).
+     */
+    private fun lockFrameRate() {
+        val c = runCatching { helper?.getUVCControl() }.getOrNull() ?: return
+        runCatching {
+            if (!c.isAutoExposurePriorityEnable()) {
+                DiagLog.w("CAMERA", "ae_priority_unsupported")
+                return
+            }
+            val before = c.getAutoExposurePriority()
+            if (before != 0) c.setAutoExposurePriority(0)
+            DiagLog.i("CAMERA", "ae_priority", mapOf("before" to before, "after" to c.getAutoExposurePriority()))
+        }.onFailure { DiagLog.e("CAMERA", "ae_priority_failed", error = it) }
     }
 
     private fun pick1080(sizes: List<Size>): Size? {
