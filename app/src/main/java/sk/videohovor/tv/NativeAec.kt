@@ -10,8 +10,10 @@ import java.nio.ByteBuffer
  * (zistené 2026-12-14: ozvena dokola, ERL/ERLE = 0). Napojenie cez ExternalAudioProcessingFactory:
  * zvuk druhej strany → referencia, mikrofón → vyčistenie. Vstavané AEC/NS/AGC WebRTC sa vypína.
  */
-class NativeAec {
-    private var handle = nativeCreate()
+class NativeAec(initialProfile: Int = DEFAULT_PROFILE) {
+    private var handle = nativeCreate(initialProfile)
+    var profile: Int = initialProfile
+        private set
 
     data class Stats(val erl: Double, val erle: Double, val delayMs: Double,
                      val renderFrames: Long, val captureFrames: Long, val lastError: Int)
@@ -40,6 +42,12 @@ class NativeAec {
         })
     }
 
+    /** 0 = NS vysoké + AGC2, 1 = NS mierne bez AGC, 2 = len AEC3. */
+    fun setProfile(p: Int) {
+        profile = p
+        if (handle != 0L) nativeSetProfile(handle, p)
+    }
+
     fun setEnabled(on: Boolean) {
         if (handle != 0L) nativeSetEnabled(handle, on)
     }
@@ -61,7 +69,11 @@ class NativeAec {
 
     companion object {
         init { System.loadLibrary("vhaec") }
-        @JvmStatic private external fun nativeCreate(): Long
+        /** Predvolený profil pre hovor — doladiť podľa porovnania ušami. */
+        const val DEFAULT_PROFILE = 0
+        val PROFILE_NAMES = listOf("A: šum silno + zosilnenie", "B: šum mierne", "C: len ozvena")
+        @JvmStatic private external fun nativeCreate(profile: Int): Long
+        @JvmStatic private external fun nativeSetProfile(h: Long, profile: Int)
         @JvmStatic private external fun nativeDestroy(h: Long)
         @JvmStatic private external fun nativeSetEnabled(h: Long, on: Boolean)
         @JvmStatic private external fun nativeRender(h: Long, buf: ByteBuffer, frames: Int)

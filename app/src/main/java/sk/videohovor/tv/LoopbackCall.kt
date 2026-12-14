@@ -61,6 +61,7 @@ data class CallStats(
     val erl: Double = 0.0,
     val erle: Double = 0.0,
     val aecOn: Boolean = true,
+    val audioProfile: Int = NativeAec.DEFAULT_PROFILE,
     val aecDelayMs: Double = 0.0,
     val aecRender: Long = 0,
     val aecCapture: Long = 0,
@@ -235,6 +236,14 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         remoteAudio?.setEnabled(on)
         _stats.value = _stats.value.copy(audioOn = on)
         DiagLog.i("AUDIO", "loopback_audio", mapOf("on" to on))
+    }
+
+    /** Testovací prepínač zvukového profilu (A → B → C → A). */
+    fun cycleAudioProfile() {
+        val p = (_stats.value.audioProfile + 1) % 3
+        aec?.setProfile(p)
+        _stats.value = _stats.value.copy(audioProfile = p)
+        DiagLog.i("AUDIO", "audio_profile", mapOf("profile" to p, "name" to NativeAec.PROFILE_NAMES[p]))
     }
 
     /** Testovací prepínač vlastného AEC3 (porovnanie s ozvenou / bez nej). */
@@ -449,7 +458,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
             "on" to s.audioOn, "codec" to s.audioCodec, "kbps" to s.audioKbps,
             "mic" to "%.3f".format(s.micLevel), "play" to "%.3f".format(s.playLevel),
             "jbMs" to "%.0f".format(s.audioJbMs), "erl" to "%.1f".format(s.erl), "erle" to "%.1f".format(s.erle),
-            "aecOn" to s.aecOn, "aecDelayMs" to "%.0f".format(s.aecDelayMs),
+            "aecOn" to s.aecOn, "profile" to s.audioProfile, "aecDelayMs" to "%.0f".format(s.aecDelayMs),
             "aecRender" to s.aecRender, "aecCapture" to s.aecCapture, "aecErr" to s.aecError,
         ))
     }

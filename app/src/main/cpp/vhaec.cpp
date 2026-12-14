@@ -34,19 +34,28 @@ struct Aec {
 
 constexpr float kScale = 32768.f;
 
-webrtc::AudioProcessing* createApm() {
-    webrtc::AudioProcessing* apm = webrtc::AudioProcessingBuilder().Create();
+// Zvukový profil: 0 = NS vysoké + AGC2, 1 = NS mierne bez AGC, 2 = len AEC3 (+HPF).
+// (AGC2 v tichu dvíha šum miestnosti, NS kHigh robí „bublanie“ — porovnanie ušami 2026-12-14.)
+void applyProfile(webrtc::AudioProcessing* apm, int profile) {
     webrtc::AudioProcessing::Config c;
     c.echo_canceller.enabled = true;
     c.echo_canceller.mobile_mode = false;  // AEC3, nie AECM
     c.high_pass_filter.enabled = true;
-    c.noise_suppression.enabled = true;
-    c.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kHigh;
     c.gain_controller1.enabled = false;
-    c.gain_controller2.enabled = true;
-    c.gain_controller2.adaptive_digital.enabled = true;
+    c.noise_suppression.enabled = profile <= 1;
+    c.noise_suppression.level = profile == 0
+        ? webrtc::AudioProcessing::Config::NoiseSuppression::kHigh
+        : webrtc::AudioProcessing::Config::NoiseSuppression::kModerate;
+    c.gain_controller2.enabled = profile == 0;
+    c.gain_controller2.adaptive_digital.enabled = profile == 0;
     apm->ApplyConfig(c);
-    LOGI("APM vytvorené: AEC3 + NS(high) + HPF + AGC2");
+    LOGI("APM profil %d: AEC3%s%s", profile,
+         profile == 0 ? " + NS(high) + AGC2" : (profile == 1 ? " + NS(moderate)" : ""), " + HPF");
+}
+
+webrtc::AudioProcessing* createApm(int profile) {
+    webrtc::AudioProcessing* apm = webrtc::AudioProcessingBuilder().Create();
+    applyProfile(apm, profile);
     return apm;
 }
 
@@ -57,9 +66,9 @@ inline Aec* toAec(jlong h) { return reinterpret_cast<Aec*>(h); }
 extern "C" {
 
 JNIEXPORT jlong JNICALL
-Java_sk_videohovor_tv_NativeAec_nativeCreate(JNIEnv*, jclass) {
+Java_sk_videohovor_tv_NativeAec_nativeCreate(JNIEnv*, jclass, jint profile) {
     auto* a = new Aec();
-    a->apm = createApm();
+    a->apm = createApm(profile);
     return reinterpret_cast<jlong>(a);
 }
 
@@ -69,6 +78,11 @@ Java_sk_videohovor_tv_NativeAec_nativeDestroy(JNIEnv*, jclass, jlong h) {
     if (!a) return;
     delete a->apm;
     delete a;
+}
+
+JNIEXPORT void JNICALL
+Java_sk_videohovor_tv_NativeAec_nativeSetProfile(JNIEnv*, jclass, jlong h, jint profile) {
+    if (Aec* a = toAec(h)) applyProfile(a->apm, profile);
 }
 
 JNIEXPORT void JNICALL

@@ -669,6 +669,9 @@ fun LoopbackScreen(camera: UvcCameraController, onExit: () -> Unit) {
             Box(Modifier.width(240.dp)) {
                 TvButton(if (stats.aecOn) "Potlač. ozveny: zap." else "Potlač. ozveny: VYP.") { call.toggleAec() }
             }
+            Box(Modifier.width(300.dp)) {
+                TvButton("Zvuk ${NativeAec.PROFILE_NAMES[stats.audioProfile]}") { call.cycleAudioProfile() }
+            }
         }
     }
 }
