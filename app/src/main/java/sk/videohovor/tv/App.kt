@@ -7,6 +7,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         DiagLog.init(this)
+        StallWatchdog.start()
         DiagLog.i("SYSTEM", "app_start", mapOf(
             "version" to BuildConfig.VERSION_NAME,
             "versionCode" to BuildConfig.VERSION_CODE,

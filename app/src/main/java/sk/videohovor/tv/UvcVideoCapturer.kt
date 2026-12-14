@@ -24,6 +24,7 @@ class UvcVideoCapturer(
     private var helper: SurfaceTextureHelper? = null
     private var observer: CapturerObserver? = null
     private val probe = FrameProbe("CAPTURE")
+    @Volatile private var lastFrameMs = 0L
 
     override fun initialize(helper: SurfaceTextureHelper, context: Context, observer: CapturerObserver) {
         this.helper = helper
@@ -33,7 +34,10 @@ class UvcVideoCapturer(
     override fun startCapture(w: Int, h: Int, fps: Int) {
         val sth = helper ?: return
         sth.setTextureSize(width, height)
+        lastFrameMs = System.currentTimeMillis()
+        StallWatchdog.captureLastFrameMs = { lastFrameMs }
         sth.startListening { frame ->
+            lastFrameMs = System.currentTimeMillis()
             main.post { camera.onFrame() }
             // Textúru kamery (OES) prevedieme do pamäte (I420) HNEĎ, v tom istom GL vlákne.
             // Čítanie tej istej textúry neskôr z iných kontextov (enkodér, náhľad) dávalo na Tegre
@@ -55,6 +59,7 @@ class UvcVideoCapturer(
 
     override fun stopCapture() {
         val sth = helper ?: return
+        StallWatchdog.captureLastFrameMs = null
         sth.stopListening()
         main.post { camera.surfaceDestroyed(sth.surfaceTexture) }
         observer?.onCapturerStopped()
