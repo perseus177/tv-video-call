@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,6 +39,7 @@ import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import sk.videohovor.tv.call.CallManager
+import sk.videohovor.tv.call.Devices
 import sk.videohovor.tv.config.AppConfig
 import sk.videohovor.tv.signaling.CallState
 import java.net.NetworkInterface
@@ -45,6 +47,7 @@ import java.net.NetworkInterface
 private val CallBg = Color(0xFF0B1A2A)
 private val Green = Color(0xFF43A047)
 private val Red = Color(0xFFE53935)
+private val Orange = Color(0xFFFFB74D)
 
 /** UI7: prichádzajúci hovor cez celú obrazovku — Prijať (predvolené) / Odmietnuť. */
 @Composable
@@ -57,7 +60,9 @@ fun IncomingCallScreen(name: String) {
             Text("📞", fontSize = 72.sp)
             Spacer(Modifier.height(16.dp))
             Text("Volá $name", color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(40.dp))
+            Spacer(Modifier.height(16.dp))
+            CameraStatusLine()
+            Spacer(Modifier.height(28.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                 Box(Modifier.width(260.dp)) {
                     TvButton("✅ Prijať", modifier = Modifier.focusRequester(acceptFocus)) { CallManager.accept() }
@@ -85,7 +90,9 @@ fun OutgoingCallScreen(ui: CallManager.Ui) {
                 if (ui.state == CallState.OUTGOING_RINGING) "Zvoní" else "Spájam",
                 color = Color.LightGray, fontSize = 24.sp,
             )
-            Spacer(Modifier.height(40.dp))
+            Spacer(Modifier.height(16.dp))
+            CameraStatusLine()
+            Spacer(Modifier.height(28.dp))
             Box(Modifier.width(260.dp)) {
                 TvButton("✖ Zrušiť", modifier = Modifier.focusRequester(cancelFocus)) { CallManager.hangup() }
             }
@@ -111,6 +118,13 @@ fun InCallScreen() {
     }
     LaunchedEffect(Unit) { runCatching { endFocus.requestFocus() } }
     BackHandler { CallManager.hangup() }
+    // Poistka: ak hovor skončil skôr, než si médiá renderery prevzali, uvoľníme ich tu (volanie navyše neškodí).
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { local?.release() }
+            runCatching { remote?.release() }
+        }
+    }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { e ->
@@ -144,10 +158,32 @@ fun InCallScreen() {
                 Text("AEC3: ERL %.0f dB · ERLE %.0f dB · oneskorenie %.0f ms".format(stats.erl, stats.erle, stats.aecDelayMs), color = Color.LightGray, fontSize = 15.sp)
             }
         }
+        // Vlastná kamera nebeží → povedať to (druhá strana by inak videla zamrznutý obraz a nevedeli by sme prečo).
+        Box(Modifier.align(Alignment.BottomStart).padding(horizontal = 48.dp, vertical = 27.dp)) {
+            CameraStatusLine(onlyProblems = true)
+        }
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp).width(240.dp)) {
             TvButton("■ Ukončiť", modifier = Modifier.focusRequester(endFocus)) { CallManager.hangup() }
         }
     }
+}
+
+/** Stav vlastnej kamery jedným riadkom (NFR6: keď kamera nejde, appka to jasne povie). */
+@Composable
+fun CameraStatusLine(onlyProblems: Boolean = false) {
+    val cs by Devices.camera.status.collectAsState()
+    val (text, color) = when (cs.state) {
+        UvcCameraController.State.STREAMING -> "Kamera pripravená" to Green
+        UvcCameraController.State.WAITING_DEVICE -> "Kamera nie je pripojená" to Orange
+        UvcCameraController.State.RECOVERING, UvcCameraController.State.ERROR ->
+            cs.message.ifEmpty { "Kamera neodpovedá" } to Red
+        else -> "Kamera sa spúšťa…" to Color.LightGray
+    }
+    if (onlyProblems && cs.state == UvcCameraController.State.STREAMING) return
+    Text(
+        text, color = color, fontSize = 18.sp,
+        modifier = Modifier.background(Color(0x99000000)).padding(horizontal = 10.dp, vertical = 4.dp),
+    )
 }
 
 /** Krátka správa po skončení hovoru (napr. „Nikto neprijal“), zmizne po 6 s. */
@@ -177,7 +213,9 @@ fun callConfigLines(cfg: AppConfig): List<String> {
     return listOf(
         "— Hovory —",
         "Toto zariadenie: ${cfg.displayName} (id ${cfg.deviceId}), čaká na porte ${cfg.listenPort}",
-        "Kontakty: " + (cfg.contacts.joinToString { "${it.label} → ${it.host}:${it.port}" }.ifEmpty { "(žiadne)" }),
+        "Kontakty: " + (cfg.contacts.joinToString {
+            if (it.host.isBlank()) "${it.label} (čakáme, kým sa pripojí)" else "${it.label} → ${it.host}:${it.port}"
+        }.ifEmpty { "(žiadne)" }),
         "IP adresy: " + ips.joinToString(", "),
         "",
     )

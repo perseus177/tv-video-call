@@ -2,12 +2,13 @@ package sk.videohovor.tv.signaling
 
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.io.Reader
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketTimeoutException
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -19,8 +20,11 @@ fun interface SignalLog {
 }
 
 /**
- * Jedno spojenie medzi dvoma zariadeniami (TCP, riadky JSON). v1 = priamo cez tailnet (A6, A7).
+ * Jedno spojenie medzi dvoma zariadeniami (TCP, riadky JSON). v1 = priamo cez LAN/tailnet (A6, A7).
  * Udržiava sa PING/PONG; ak 15 s nič nepríde, spojenie sa považuje za mŕtve.
+ *
+ * Čítanie je blokujúce BEZ časového limitu (ukončí ho zatvorenie socketu): limit na čítanie by pri
+ * zdržaní uprostred správy (strata paketu na internete) zahodil jej začiatok a správa by sa stratila.
  */
 class Connection(
     private val socket: Socket,
@@ -28,21 +32,24 @@ class Connection(
     private val onMessage: (Connection, Msg) -> Unit,
     private val onClosed: (Connection, String) -> Unit,
 ) {
-    val remote: String = socket.remoteSocketAddress.toString()
+    val remote: String = socket.remoteSocketAddress?.toString() ?: "?"
     private val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
     private val closed = AtomicBoolean(false)
-    private val pinger: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+
+    // Dve vlákna: keby odoslanie PINGu uviazlo (plný buffer), kontrola „mŕtveho“ spojenia beží ďalej.
+    private val timers: ScheduledExecutorService = Executors.newScheduledThreadPool(2) { r ->
         Thread(r, "sig-ping").apply { isDaemon = true }
     }
     @Volatile private var lastRxMs = System.currentTimeMillis()
 
     fun start() {
-        socket.soTimeout = READ_TIMEOUT_MS
         socket.tcpNoDelay = true
+        socket.keepAlive = true
         Thread({ readLoop() }, "sig-read").apply { isDaemon = true }.start()
-        pinger.scheduleWithFixedDelay({
-            if (System.currentTimeMillis() - lastRxMs > DEAD_MS) close("timeout") else send(Msg.Ping)
-        }, PING_MS, PING_MS, TimeUnit.MILLISECONDS)
+        timers.scheduleWithFixedDelay({ runCatching { send(Msg.Ping) } }, PING_MS, PING_MS, TimeUnit.MILLISECONDS)
+        timers.scheduleWithFixedDelay({
+            runCatching { if (System.currentTimeMillis() - lastRxMs > DEAD_MS) close("timeout") }
+        }, 1_000, 1_000, TimeUnit.MILLISECONDS)
     }
 
     fun send(m: Msg): Boolean {
@@ -63,7 +70,7 @@ class Connection(
 
     fun close(reason: String) {
         if (!closed.compareAndSet(false, true)) return
-        pinger.shutdownNow()
+        timers.shutdownNow()
         runCatching { socket.close() }
         log.log('I', "sig_closed", mapOf("remote" to remote, "reason" to reason))
         onClosed(this, reason)
@@ -73,17 +80,9 @@ class Connection(
 
     private fun readLoop() {
         try {
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8), 16 * 1024)
             while (!closed.get()) {
-                val line = try {
-                    reader.readLine()
-                } catch (_: SocketTimeoutException) {
-                    continue
-                } ?: break
-                if (line.length > MAX_LINE) {
-                    close("line_too_long")
-                    return
-                }
+                val line = readLine(reader) ?: break
                 lastRxMs = System.currentTimeMillis()
                 val msg = try {
                     Codec.decode(line)
@@ -106,22 +105,39 @@ class Connection(
         }
     }
 
+    /** Riadok po „\n“ s horným limitom dĺžky (ochrana pamäte pred nekonečným riadkom). null = koniec. */
+    private fun readLine(reader: Reader): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val ch = reader.read()
+            if (ch < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (ch == '\n'.code) return sb.toString()
+            if (sb.length >= MAX_LINE) throw IOException("line_too_long")
+            sb.append(ch.toChar())
+        }
+    }
+
     companion object {
         const val PING_MS = 5_000L
         const val DEAD_MS = 15_000L
-        const val READ_TIMEOUT_MS = 1_000
         const val MAX_LINE = 256 * 1024 // SDP sa zmestí s rezervou
 
-        fun connect(host: String, port: Int, timeoutMs: Int, log: SignalLog,
-                    onMessage: (Connection, Msg) -> Unit, onClosed: (Connection, String) -> Unit): Connection {
+        /** Otvorí spojenie (ešte nečíta — volajúci si ho najprv zaregistruje a potom zavolá start()). */
+        fun open(host: String, port: Int, timeoutMs: Int, log: SignalLog,
+                 onMessage: (Connection, Msg) -> Unit, onClosed: (Connection, String) -> Unit): Connection {
             val s = Socket()
-            s.connect(InetSocketAddress(host, port), timeoutMs)
-            return Connection(s, log, onMessage, onClosed).also { it.start() }
+            try {
+                s.connect(InetSocketAddress(host, port), timeoutMs)
+            } catch (e: Exception) {
+                runCatching { s.close() }
+                throw e
+            }
+            return Connection(s, log, onMessage, onClosed)
         }
     }
 }
 
-/** Čaká na prichádzajúce spojenia (druhá strana volá). */
+/** Čaká na prichádzajúce spojenia (druhá strana sa pripája). */
 class SignalingServer(
     private val port: Int,
     private val log: SignalLog,
@@ -130,7 +146,7 @@ class SignalingServer(
     private var server: ServerSocket? = null
     private val running = AtomicBoolean(false)
 
-    /** Vráti skutočný port (pri port=0 náhodný — pre testy). */
+    /** Vráti skutočný port (pri port=0 náhodný — pre testy). Počúva na všetkých rozhraniach (LAN aj tailnet). */
     fun start(): Int {
         val ss = ServerSocket()
         ss.reuseAddress = true

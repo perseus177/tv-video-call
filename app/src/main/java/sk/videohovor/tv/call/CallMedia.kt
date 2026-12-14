@@ -23,6 +23,7 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RTCStats
 import org.webrtc.RtpParameters
+import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
@@ -82,6 +83,7 @@ class CallMedia(
     private var localRenderer: TextureViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
     private var running = false
+    private var stopped = false
     private var remoteDescSet = false
     private val pendingIce = ArrayList<IceCandidate>()
     private val pendingRemote = ArrayList<Msg>()
@@ -92,7 +94,7 @@ class CallMedia(
     private val recvProbe = sk.videohovor.tv.FrameProbe("RECEIVE")
 
     fun start(local: TextureViewRenderer, remote: SurfaceViewRenderer) {
-        if (running) return
+        if (running || stopped) return
         running = true
         localRenderer = local
         remoteRenderer = remote
@@ -159,13 +161,17 @@ class CallMedia(
             return
         }
         pc = p
-        val vt = p.addTransceiver(vTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf("s0")))
-        p.addTransceiver(aTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf("s0")))
-        preferH264(f, vt)
-        tuneSender(vt)
+        // addTrack, NIE addTransceiver: pri prichádzajúcej ponuke WebRTC spáruje s jej m-riadkami len
+        // transceivery vytvorené cez addTrack (JSEP 5.10). S addTransceiver by volaný obraz ani zvuk
+        // neodosielal (odpoveď by bola recvonly) — hovor by bol jednosmerný.
+        val vSender = p.addTrack(vTrack, listOf("s0"))
+        p.addTrack(aTrack, listOf("s0"))
+        p.transceivers.firstOrNull { it.sender.id() == vSender.id() }?.let { preferH264(f, it) }
+        tuneSender(vSender)
 
         if (isCaller) {
             p.createOffer(onCreate("offer") { offer ->
+                logSdp("offer_local", offer.description)
                 p.setLocalDescription(onSet("setLocal(offer)") {}, offer)
                 send(Msg.Offer(callId, offer.description))
             }, MediaConstraints())
@@ -186,14 +192,17 @@ class CallMedia(
         }
         when (m) {
             is Msg.Offer -> p.setRemoteDescription(onSet("setRemote(offer)") {
+                logSdp("offer_remote", m.sdp)
                 remoteDescSet = true
                 flushIce(p)
                 p.createAnswer(onCreate("answer") { answer ->
+                    logSdp("answer_local", answer.description)
                     p.setLocalDescription(onSet("setLocal(answer)") {}, answer)
                     send(Msg.Answer(callId, answer.description))
                 }, MediaConstraints())
             }, SessionDescription(SessionDescription.Type.OFFER, m.sdp))
             is Msg.Answer -> p.setRemoteDescription(onSet("setRemote(answer)") {
+                logSdp("answer_remote", m.sdp)
                 remoteDescSet = true
                 flushIce(p)
             }, SessionDescription(SessionDescription.Type.ANSWER, m.sdp))
@@ -205,6 +214,25 @@ class CallMedia(
         }
     }
 
+    /**
+     * Do logu: pre každý m-riadok typ a smer, napr. „video:sendrecv audio:sendrecv“.
+     * V odpovedi musí byť sendrecv — „recvonly“ znamená jednosmerný hovor.
+     */
+    private fun logSdp(kind: String, sdp: String) {
+        val parts = ArrayList<String>()
+        for (line in sdp.split("\r\n", "\n")) {
+            if (line.startsWith("m=")) {
+                parts += line.removePrefix("m=").substringBefore(" ")
+            } else if (parts.isNotEmpty() && line in DIRECTIONS) {
+                parts[parts.size - 1] = parts.last() + ":" + line.removePrefix("a=")
+            }
+        }
+        val summary = parts.joinToString(" ")
+        val oneWay = kind.startsWith("answer") && parts.any { !it.endsWith(":sendrecv") }
+        if (oneWay) DiagLog.e("CALL", "sdp_not_sendrecv", mapOf("kind" to kind, "m" to summary))
+        else DiagLog.i("CALL", "sdp", mapOf("kind" to kind, "m" to summary))
+    }
+
     private fun flushIce(p: PeerConnection) {
         main.post {
             pendingIce.forEach { p.addIceCandidate(it) }
@@ -213,7 +241,9 @@ class CallMedia(
     }
 
     fun stop() {
-        if (!running) return
+        if (stopped) return
+        stopped = true
+        val wasRunning = running
         running = false
         main.removeCallbacks(statsTick)
         runCatching { capturer?.stopCapture() }
@@ -229,8 +259,7 @@ class CallMedia(
         runCatching { remoteRenderer?.release() }
         runCatching { eglBase.release() }
         pc = null; factory = null
-        DiagLog.i("CALL", "media_stop")
-        DiagLog.callId = null
+        if (wasRunning) DiagLog.i("CALL", "media_stop")
     }
 
     // ------------------------------------------------------------------ WebRTC callbacky
@@ -278,6 +307,10 @@ class CallMedia(
         override fun onSetFailure(e: String?) = DiagLog.e("CALL", "sdp_failed", mapOf("step" to step, "error" to e))
     }
 
+    private companion object {
+        val DIRECTIONS = setOf("a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive")
+    }
+
     private fun preferH264(f: PeerConnectionFactory, t: RtpTransceiver) = runCatching {
         val caps = f.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
         t.setCodecPreferences(caps.sortedBy { c ->
@@ -289,8 +322,7 @@ class CallMedia(
         })
     }.onFailure { DiagLog.w("MEDIA", "codec_preferences_failed", mapOf("error" to it.toString())) }
 
-    private fun tuneSender(t: RtpTransceiver) = runCatching {
-        val s = t.sender
+    private fun tuneSender(s: RtpSender) = runCatching {
         val p = s.parameters
         p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
         p.encodings.forEach { it.maxBitrateBps = 8_000_000; it.minBitrateBps = 1_500_000; it.maxFramerate = 30 }

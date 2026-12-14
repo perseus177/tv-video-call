@@ -2,6 +2,7 @@ package sk.videohovor.tv.signaling
 
 import sk.videohovor.tv.config.AppConfig
 import sk.videohovor.tv.config.Contact
+import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -11,11 +12,19 @@ enum class CallState { IDLE, CONNECTING, OUTGOING_RINGING, INCOMING_RINGING, IN_
 
 data class CallInfo(val callId: String, val peerId: String, val peerName: String, val outgoing: Boolean)
 
+/**
+ * Stav trvalého spojenia s kontaktom. [reason] pri výpadku: null = druhá strana je nedostupná,
+ * inak konkrétna príčina, napr. „version: 0.6.0 ≠ 0.6.1“ alebo „unknown: …“.
+ */
+data class LinkStatus(val up: Boolean, val reason: String? = null)
+
 interface CallListener {
     /** Zmena stavu hovoru; [reason] pri ENDED (RejectReason.* alebo „hangup“, „connection_lost“…). */
     fun onState(state: CallState, info: CallInfo?, reason: String?)
     /** Správy pre médiá (Offer/Answer/Ice) — spracuje ich vrstva WebRTC. */
     fun onMedia(msg: Msg)
+    /** Zmena stavu spojení s kontaktmi (id kontaktu → stav). */
+    fun onLinks(links: Map<String, LinkStatus>) {}
 }
 
 data class Timeouts(
@@ -23,14 +32,24 @@ data class Timeouts(
     val handshakeMs: Long = 5_000,
     /** Ako dlho zvoní, kým sa hovor zruší (UI7). */
     val ringMs: Long = 45_000,
+    /** Ako často sa skúša obnoviť spojenie s nedostupným kontaktom. */
+    val redialMs: Long = 5_000,
+    /** To isté po odmietnutí (iná verzia, neznáme zariadenie) — netreba skúšať tak často. */
+    val redialRejectedMs: Long = 30_000,
 )
 
 /**
- * Stavový automat hovoru (architektúra kap. 4) nad signalizáciou (kap. 5).
- * Jeden hovor naraz. Bez Androidu — testuje sa na JVM (CallSignalingTest).
+ * Signalizácia hovorov (architektúra kap. 4 a 5). Bez Androidu — testuje sa na JVM (CallSignalingTest).
  *
- * Volajúci:  connect → HELLO ⇄ HELLO → CALL → RINGING → (ACCEPT | REJECT | timeout)
- * Volaný:    accept  → HELLO overí (kontakt, kľúč, verzia, obsadené) → HELLO → CALL → RINGING …
+ * TRVALÉ SPOJENIE: kým appka beží na obrazovke, drží s každým kontaktom jedno overené spojenie („link“).
+ * Nadväzuje ho tá strana, ktorá má v konfigurácii adresu druhej (host); druhá strana len počúva.
+ * Volať potom môže KTORÁKOĽVEK strana — aj tá, ktorá sa k druhej sama pripojiť nevie
+ * (napr. rodičia za sieťou, do ktorej vedie cesta len z jednej strany).
+ *
+ *   nadviazanie:  pripájajúci → HELLO → počúvajúci overí (kontakt, kľúč, verzia) → HELLO späť
+ *   hovor:        CALL → RINGING → (ACCEPT | REJECT | timeout) → OFFER/ANSWER/ICE … → HANGUP
+ *
+ * Jeden hovor naraz. Ak obaja zavolajú naraz, vyhráva hovor zariadenia s menším deviceId.
  */
 class CallSignaling(
     private val config: AppConfig,
@@ -38,183 +57,369 @@ class CallSignaling(
     private val log: SignalLog,
     private val listener: CallListener,
     private val timeouts: Timeouts = Timeouts(),
-    private val listenPortOverride: Int? = null,
 ) {
+    private class Link(val contact: Contact, val conn: Connection, val dialedByMe: Boolean)
+    private class Handshake(val contact: Contact?, val dialedByMe: Boolean)
+
     private val lock = Any()
     private val timer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "sig-timer").apply { isDaemon = true } }
-    private val server = SignalingServer(listenPortOverride ?: config.listenPort, log) { s -> onIncomingSocket(s) }
+    private val server = SignalingServer(config.listenPort, log) { s -> onIncomingSocket(s) }
+    @Volatile private var stopped = false
+
+    private val links = HashMap<String, Link>()
+    private val handshakes = HashMap<Connection, Handshake>()
+    private val status = HashMap<String, LinkStatus>()
+    private val dialing = HashSet<String>()
+    private val nextDialAt = HashMap<String, Long>()
 
     private var state = CallState.IDLE
-    private var conn: Connection? = null
     private var info: CallInfo? = null
-    private var peer: Contact? = null
+    /** Hovor čaká, kým sa nadviaže spojenie s kontaktom. */
+    private var waitingForLink = false
     private var timeout: ScheduledFuture<*>? = null
-    /** Spojenia, ktoré ešte nedokončili HELLO (a teda nie sú „hovor“). */
-    private val pending = HashSet<Connection>()
+    private var timeoutGen = 0
 
     val currentState: CallState get() = synchronized(lock) { state }
     val currentInfo: CallInfo? get() = synchronized(lock) { info }
+    val linkStatus: Map<String, LinkStatus> get() = synchronized(lock) { HashMap(status) }
 
-    /** Spustí čakanie na hovory; vráti port. */
-    fun start(): Int = server.start()
+    /** Spustí počúvanie a udržiavanie spojení; vráti port. */
+    fun start(): Int {
+        val port = server.start()
+        synchronized(lock) {
+            config.contacts.forEach { status[it.id] = LinkStatus(false) }
+            notifyLinks()
+        }
+        val tick = minOf(timeouts.redialMs, 1_000L).coerceAtLeast(50L)
+        timer.scheduleWithFixedDelay({ runCatching { dialTick() } }, 0, tick, TimeUnit.MILLISECONDS)
+        return port
+    }
 
     fun stop() {
+        stopped = true
         server.stop()
-        synchronized(lock) {
-            conn?.close("stop")
-            pending.toList().forEach { it.close("stop") }
-        }
+        val toClose = synchronized(lock) { links.values.map { it.conn } + handshakes.keys.toList() }
+        toClose.forEach { it.close("stop") }
         timer.shutdownNow()
     }
 
     // ------------------------------------------------------------------ akcie používateľa
 
     fun call(contactId: String) {
-        val contact = config.contactById(contactId) ?: run {
-            log.log('E', "call_unknown_contact", mapOf("id" to contactId))
-            return
-        }
         synchronized(lock) {
+            val contact = config.contactById(contactId)
+            if (contact == null) {
+                log.log('E', "call_unknown_contact", mapOf("id" to contactId))
+                return
+            }
             if (state != CallState.IDLE) {
                 log.log('W', "call_ignored_busy", mapOf("state" to state.name))
                 return
             }
             val id = UUID.randomUUID().toString()
-            peer = contact
             info = CallInfo(id, contact.id, contact.label, outgoing = true)
+            waitingForLink = false
             setState(CallState.CONNECTING, null)
-            armTimeout(timeouts.connectMs + timeouts.handshakeMs, "connect_timeout")
-        }
-        Thread({
-            try {
-                val c = Connection.connect(contact.host, contact.port, timeouts.connectMs, log, ::onMessage, ::onClosed)
-                synchronized(lock) {
-                    if (state != CallState.CONNECTING) { c.close("cancelled"); return@Thread }
-                    conn = c
+            val link = links[contact.id]
+            when {
+                link != null -> {
+                    link.conn.send(Msg.Call(id))
+                    armTimeout(timeouts.handshakeMs, "unreachable")
                 }
-                c.send(hello(contact))
-            } catch (e: Exception) {
-                log.log('W', "call_connect_failed", mapOf("host" to contact.host, "error" to e.message))
-                synchronized(lock) { if (state == CallState.CONNECTING) end("unreachable") }
+                contact.host.isNotBlank() -> {
+                    // spojenie práve nie je — skúsime ho hneď nadviazať a zavoláme, keď nabehne
+                    waitingForLink = true
+                    nextDialAt[contact.id] = 0L
+                    armTimeout(timeouts.connectMs + timeouts.handshakeMs, "unreachable")
+                }
+                else -> end(status[contact.id]?.reason ?: "unreachable")
             }
-        }, "sig-connect").apply { isDaemon = true }.start()
+        }
+        runCatching { timer.execute { runCatching { dialTick() } } }
     }
 
-    fun accept() { synchronized(lock) {
-        if (state != CallState.INCOMING_RINGING) return
-        val i = info ?: return
-        conn?.send(Msg.Accept(i.callId))
-        cancelTimeout()
-        setState(CallState.IN_CALL, null)
-    } }
+    fun accept() {
+        synchronized(lock) {
+            val i = info ?: return
+            if (state != CallState.INCOMING_RINGING) return
+            links[i.peerId]?.conn?.send(Msg.Accept(i.callId))
+            if (state != CallState.INCOMING_RINGING) return // odoslanie zlyhalo → hovor už skončil
+            cancelTimeout()
+            setState(CallState.IN_CALL, null)
+        }
+    }
 
-    fun reject() { synchronized(lock) {
-        if (state != CallState.INCOMING_RINGING) return
-        val i = info ?: return
-        conn?.send(Msg.Reject(i.callId, RejectReason.DECLINED))
-        end(RejectReason.DECLINED)
-    } }
+    fun reject() {
+        synchronized(lock) {
+            val i = info ?: return
+            if (state != CallState.INCOMING_RINGING) return
+            links[i.peerId]?.conn?.send(Msg.Reject(i.callId, RejectReason.DECLINED))
+            if (state == CallState.INCOMING_RINGING) end(RejectReason.DECLINED)
+        }
+    }
 
     /** Ukončiť (aj zrušiť odchádzajúci hovor pred prijatím). */
-    fun hangup() { synchronized(lock) {
-        if (state == CallState.IDLE || state == CallState.ENDED) return
-        info?.let { conn?.send(Msg.Hangup(it.callId)) }
-        end("hangup")
-    } }
+    fun hangup() {
+        synchronized(lock) {
+            if (state == CallState.IDLE || state == CallState.ENDED) return
+            val i = info
+            if (i != null && !waitingForLink) links[i.peerId]?.conn?.send(Msg.Hangup(i.callId))
+            if (state != CallState.IDLE && state != CallState.ENDED) end("hangup")
+        }
+    }
 
     /** Offer/Answer/Ice z vrstvy WebRTC → druhej strane. */
     fun sendMedia(m: Msg) {
-        val c = synchronized(lock) { if (state == CallState.IN_CALL) conn else null } ?: return
+        val c = synchronized(lock) {
+            val i = info
+            if (state == CallState.IN_CALL && i != null) links[i.peerId]?.conn else null
+        } ?: return
         c.send(m)
     }
 
-    // ------------------------------------------------------------------ sieť
+    // ------------------------------------------------------------------ nadväzovanie spojení
 
-    private fun onIncomingSocket(s: java.net.Socket) {
-        val c = Connection(s, log, ::onMessage, ::onClosed)
-        synchronized(lock) { pending += c }
-        c.start()
-        timer.schedule({
-            synchronized(lock) {
-                if (c in pending) {
-                    pending -= c
-                    c.close("handshake_timeout")
-                }
-            }
-        }, timeouts.handshakeMs, TimeUnit.MILLISECONDS)
+    private fun dialTick() {
+        if (stopped) return
+        val now = System.currentTimeMillis()
+        val todo = synchronized(lock) {
+            config.contacts.filter { c ->
+                c.host.isNotBlank() && c.id !in links && c.id !in dialing && (nextDialAt[c.id] ?: 0L) <= now
+            }.onEach { dialing += it.id }
+        }
+        todo.forEach { dial(it) }
     }
 
-    private fun onMessage(c: Connection, m: Msg) { synchronized(lock) {
-        if (c in pending) {
-            handleIncomingHandshake(c, m)
+    private fun dial(contact: Contact) {
+        Thread({
+            val c = try {
+                Connection.open(contact.host, contact.port, timeouts.connectMs, log, ::onMessage, ::onClosed)
+            } catch (e: Exception) {
+                synchronized(lock) {
+                    dialing -= contact.id
+                    nextDialAt[contact.id] = System.currentTimeMillis() + timeouts.redialMs
+                    if (contact.id !in links) setLinkDown(contact.id, null)
+                    if (waitingForLink && info?.peerId == contact.id) end("unreachable")
+                }
+                return@Thread
+            }
+            val go = synchronized(lock) {
+                if (stopped) false else {
+                    handshakes[c] = Handshake(contact, dialedByMe = true)
+                    true
+                }
+            }
+            if (!go) {
+                c.close("stop")
+                return@Thread
+            }
+            c.start()
+            c.send(hello(contact))
+            armHandshakeTimeout(c)
+        }, "sig-dial").apply { isDaemon = true }.start()
+    }
+
+    private fun onIncomingSocket(s: Socket) {
+        val c = Connection(s, log, ::onMessage, ::onClosed)
+        val go = synchronized(lock) {
+            if (stopped || handshakes.size >= MAX_PENDING_HANDSHAKES) false else {
+                handshakes[c] = Handshake(null, dialedByMe = false)
+                true
+            }
+        }
+        if (!go) {
+            c.close("refused")
             return
         }
-        if (c !== conn) return // staré spojenie
-        val i = info
-        when (m) {
-            is Msg.Hello -> {
-                // odpoveď volaného na náš HELLO
-                if (state != CallState.CONNECTING || i == null) return
-                val problem = validateHello(m, expected = peer)
-                if (problem != null) {
-                    c.send(Msg.Reject(null, problem.first, problem.second))
-                    end(problem.first)
-                    return
-                }
-                c.send(Msg.Call(i.callId))
-            }
-            is Msg.Ringing -> if (state == CallState.CONNECTING && m.callId == i?.callId) {
-                setState(CallState.OUTGOING_RINGING, null)
-                armTimeout(timeouts.ringMs + 5_000, RejectReason.TIMEOUT)
-            }
-            is Msg.Accept -> if (state == CallState.OUTGOING_RINGING && m.callId == i?.callId) {
-                cancelTimeout()
-                setState(CallState.IN_CALL, null)
-            }
-            is Msg.Reject -> end(m.reason.ifEmpty { "rejected" }, m.detail)
-            is Msg.Hangup -> if (m.callId == i?.callId) end("remote_hangup")
-            is Msg.Call -> { // volaný: CALL po výmene HELLO
-                if (state != CallState.CONNECTING || i != null) return
-                val p = peer ?: return
-                info = CallInfo(m.callId, p.id, p.label, outgoing = false)
-                c.send(Msg.Ringing(m.callId))
-                setState(CallState.INCOMING_RINGING, null)
-                armTimeout(timeouts.ringMs, RejectReason.TIMEOUT, notifyPeer = true)
-            }
-            is Msg.Offer, is Msg.Answer, is Msg.Ice ->
-                if (state == CallState.IN_CALL) listener.onMedia(m)
-            Msg.Ping, Msg.Pong -> Unit
-        }
-    } }
+        c.start()
+        armHandshakeTimeout(c)
+    }
 
-    /** Volaný: prvá správa nového spojenia musí byť HELLO. */
-    private fun handleIncomingHandshake(c: Connection, m: Msg) {
-        pending -= c
+    private fun armHandshakeTimeout(c: Connection) {
+        runCatching {
+            timer.schedule(Runnable {
+                val pending = synchronized(lock) { c in handshakes }
+                if (pending) c.close("handshake_timeout")
+            }, timeouts.handshakeMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun onMessage(c: Connection, m: Msg) {
+        synchronized(lock) {
+            val hs = handshakes[c]
+            if (hs != null) {
+                handleHandshake(c, hs, m)
+                return
+            }
+            val link = links.values.firstOrNull { it.conn === c } ?: return
+            handleLinkMessage(link, m)
+        }
+    }
+
+    private fun handleHandshake(c: Connection, hs: Handshake, m: Msg) {
+        val expected = hs.contact
+        if (hs.dialedByMe && expected != null) {
+            // my sme sa pripojili: čakáme HELLO (alebo odmietnutie) od druhej strany
+            when (m) {
+                is Msg.Hello -> {
+                    val problem = validateHello(m, expected)
+                    if (problem == null) {
+                        establish(expected, c, dialedByMe = true)
+                    } else {
+                        c.send(Msg.Reject(null, problem.first, problem.second))
+                        failDial(c, expected, problem.first, problem.second)
+                    }
+                }
+                is Msg.Reject -> failDial(c, expected, m.reason.ifEmpty { "rejected" }, m.detail)
+                else -> failDial(c, expected, RejectReason.PROTOCOL, "neočakávaná správa")
+            }
+            return
+        }
+        // pripojila sa druhá strana: prvá správa musí byť HELLO
+        handshakes.remove(c)
         if (m !is Msg.Hello) {
             c.send(Msg.Reject(null, RejectReason.PROTOCOL, "prvá správa nie je HELLO"))
-            c.close("protocol")
+            c.close(RejectReason.PROTOCOL)
             return
         }
         val contact = config.contacts.firstOrNull { it.id == m.deviceId }
-        val problem = validateHello(m, expected = contact)
-        if (problem != null) {
-            log.log('W', "incoming_rejected", mapOf("deviceId" to m.deviceId, "reason" to problem.first, "detail" to problem.second))
-            c.send(Msg.Reject(null, problem.first, problem.second))
-            c.close(problem.first)
+        val problem = validateHello(m, contact)
+        if (problem != null || contact == null) {
+            val reason = problem?.first ?: RejectReason.UNKNOWN
+            val detail = problem?.second ?: m.deviceId
+            log.log('W', "incoming_rejected", mapOf("deviceId" to m.deviceId, "reason" to reason, "detail" to detail))
+            c.send(Msg.Reject(null, reason, detail))
+            // známy kontakt so správnym kľúčom, len iná verzia → zapamätať, nech to vidno aj na tejto TV
+            if (contact != null && contact.key == m.key && reason == RejectReason.VERSION && contact.id !in links) {
+                setLinkDown(contact.id, joinReason(reason, detail))
+            }
+            c.close(reason)
             return
         }
-        if (state != CallState.IDLE) {
-            c.send(Msg.Reject(null, RejectReason.BUSY))
-            c.close(RejectReason.BUSY)
-            return
-        }
-        conn = c
-        peer = contact
-        info = null
-        setState(CallState.CONNECTING, null) // čakáme na CALL
-        armTimeout(timeouts.handshakeMs, "handshake_timeout")
-        c.send(hello(contact!!))
+        c.send(hello(contact))
+        establish(contact, c, dialedByMe = false)
     }
+
+    private fun failDial(c: Connection, contact: Contact, reason: String, detail: String) {
+        handshakes.remove(c)
+        dialing -= contact.id
+        val specific = reason == RejectReason.VERSION || reason == RejectReason.UNKNOWN || reason == RejectReason.PROTOCOL
+        nextDialAt[contact.id] = System.currentTimeMillis() +
+            if (specific) timeouts.redialRejectedMs else timeouts.redialMs
+        if (contact.id !in links) setLinkDown(contact.id, if (specific) joinReason(reason, detail) else null)
+        c.close(reason)
+        if (waitingForLink && info?.peerId == contact.id) end(reason, detail)
+    }
+
+    /** Overené spojenie s kontaktom. Ak už jedno existuje (obe strany sa pripájali naraz), nechá sa len jedno. */
+    private fun establish(contact: Contact, c: Connection, dialedByMe: Boolean) {
+        handshakes.remove(c)
+        if (dialedByMe) dialing -= contact.id
+        val old = links[contact.id]
+        if (old != null) {
+            val i = info
+            val callOnOld = i != null && i.peerId == contact.id && !waitingForLink &&
+                state != CallState.IDLE && state != CallState.ENDED
+            val keepOld = when {
+                callOnOld -> true
+                old.dialedByMe == dialedByMe -> false // ten istý smer → novšie nahradí (možno mŕtve) staré
+                else -> old.dialedByMe == (config.deviceId < contact.id) // vyhráva spojenie od menšieho id
+            }
+            if (keepOld) {
+                c.close("duplicate")
+                return
+            }
+            links.remove(contact.id)
+            old.conn.close("replaced")
+        }
+        links[contact.id] = Link(contact, c, dialedByMe)
+        nextDialAt.remove(contact.id)
+        log.log('I', "link_up", mapOf("peer" to contact.id, "dialedByMe" to dialedByMe))
+        val up = LinkStatus(true)
+        if (status[contact.id] != up) {
+            status[contact.id] = up
+            notifyLinks()
+        }
+        val i = info
+        if (waitingForLink && i != null && i.peerId == contact.id && state == CallState.CONNECTING) {
+            waitingForLink = false
+            c.send(Msg.Call(i.callId))
+            armTimeout(timeouts.handshakeMs, "unreachable")
+        }
+    }
+
+    private fun onClosed(c: Connection, reason: String) {
+        synchronized(lock) {
+            val hs = handshakes.remove(c)
+            if (hs != null) {
+                val contact = hs.contact
+                if (hs.dialedByMe && contact != null) {
+                    dialing -= contact.id
+                    nextDialAt[contact.id] = System.currentTimeMillis() + timeouts.redialMs
+                    if (contact.id !in links) setLinkDown(contact.id, null)
+                    if (waitingForLink && info?.peerId == contact.id) end("unreachable")
+                }
+                return
+            }
+            val link = links.values.firstOrNull { it.conn === c } ?: return
+            links.remove(link.contact.id)
+            log.log('I', "link_down", mapOf("peer" to link.contact.id, "reason" to reason))
+            setLinkDown(link.contact.id, null)
+            val i = info
+            if (i != null && i.peerId == link.contact.id && state != CallState.IDLE && state != CallState.ENDED) {
+                end(if (state == CallState.CONNECTING) "unreachable" else "connection_lost")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ hovor cez nadviazané spojenie
+
+    private fun handleLinkMessage(link: Link, m: Msg) {
+        val peer = link.contact
+        val i = info
+        // „cur“ = prebiehajúci hovor s týmto kontaktom (inak null)
+        val cur = if (i != null && i.peerId == peer.id) i else null
+        when (m) {
+            is Msg.Call -> when {
+                state == CallState.IDLE -> ring(link, m.callId)
+                cur != null && cur.outgoing && state == CallState.CONNECTING && peer.id < config.deviceId -> {
+                    // súbeh: obaja zavolali naraz → vyhráva hovor zariadenia s menším id; náš zahodíme
+                    log.log('I', "call_glare", mapOf("mine" to cur.callId, "theirs" to m.callId))
+                    waitingForLink = false
+                    ring(link, m.callId)
+                }
+                else -> link.conn.send(Msg.Reject(m.callId, RejectReason.BUSY))
+            }
+            is Msg.Ringing -> if (cur != null && cur.outgoing && state == CallState.CONNECTING && m.callId == cur.callId) {
+                setState(CallState.OUTGOING_RINGING, null)
+                armTimeout(timeouts.ringMs + 5_000, RejectReason.TIMEOUT)
+            }
+            is Msg.Accept -> if (cur != null && state == CallState.OUTGOING_RINGING && m.callId == cur.callId) {
+                cancelTimeout()
+                setState(CallState.IN_CALL, null)
+            }
+            is Msg.Reject -> if (cur != null && m.callId != null && m.callId == cur.callId) {
+                end(m.reason.ifEmpty { "rejected" }, m.detail)
+            }
+            is Msg.Hangup -> if (cur != null && m.callId == cur.callId) end("remote_hangup")
+            is Msg.Offer -> if (cur != null && state == CallState.IN_CALL && m.callId == cur.callId) listener.onMedia(m)
+            is Msg.Answer -> if (cur != null && state == CallState.IN_CALL && m.callId == cur.callId) listener.onMedia(m)
+            is Msg.Ice -> if (cur != null && state == CallState.IN_CALL && m.callId == cur.callId) listener.onMedia(m)
+            is Msg.Hello, Msg.Ping, Msg.Pong -> Unit
+        }
+    }
+
+    private fun ring(link: Link, callId: String) {
+        info = CallInfo(callId, link.contact.id, link.contact.label, outgoing = false)
+        link.conn.send(Msg.Ringing(callId))
+        setState(CallState.INCOMING_RINGING, null)
+        armTimeout(timeouts.ringMs, RejectReason.TIMEOUT, notifyPeer = true)
+    }
+
+    // ------------------------------------------------------------------ pomocné
+
+    private fun hello(contact: Contact) =
+        Msg.Hello(PROTOCOL_VERSION, appVersion, config.deviceId, config.displayName, contact.key)
 
     /** null = v poriadku; inak (dôvod, detail). */
     private fun validateHello(h: Msg.Hello, expected: Contact?): Pair<String, String>? {
@@ -224,17 +429,17 @@ class CallSignaling(
         return null
     }
 
-    private fun onClosed(c: Connection, reason: String) { synchronized(lock) {
-        pending -= c
-        if (c !== conn) return
-        conn = null
-        if (state != CallState.IDLE && state != CallState.ENDED) end(if (state == CallState.IN_CALL) "connection_lost" else reason)
-    } }
+    private fun joinReason(reason: String, detail: String) = if (detail.isEmpty()) reason else "$reason: $detail"
 
-    // ------------------------------------------------------------------ pomocné
+    private fun setLinkDown(contactId: String, reason: String?) {
+        val down = LinkStatus(false, reason)
+        if (status[contactId] == down) return
+        status[contactId] = down
+        log.log('I', "link_status", mapOf("peer" to contactId, "up" to false, "reason" to reason))
+        notifyLinks()
+    }
 
-    private fun hello(contact: Contact) =
-        Msg.Hello(PROTOCOL_VERSION, appVersion, config.deviceId, config.displayName, contact.key)
+    private fun notifyLinks() = listener.onLinks(HashMap(status))
 
     private fun setState(s: CallState, reason: String?) {
         state = s
@@ -242,31 +447,38 @@ class CallSignaling(
         listener.onState(s, info, reason)
     }
 
+    /** Koniec hovoru. Spojenie s kontaktom zostáva (ďalší hovor ho použije znova). */
     private fun end(reason: String, detail: String = "") {
         cancelTimeout()
-        val c = conn
-        conn = null
-        setState(CallState.ENDED, if (detail.isEmpty()) reason else "$reason: $detail")
-        c?.close("ended")
+        waitingForLink = false
+        setState(CallState.ENDED, joinReason(reason, detail))
         info = null
-        peer = null
         setState(CallState.IDLE, null)
     }
 
     private fun armTimeout(ms: Long, reason: String, notifyPeer: Boolean = false) {
         cancelTimeout()
-        timeout = timer.schedule({
-            synchronized(lock) {
-                if (state == CallState.IDLE || state == CallState.ENDED || state == CallState.IN_CALL) return@schedule
-                if (notifyPeer) info?.let { conn?.send(Msg.Reject(it.callId, reason)) }
-                end(reason)
-            }
-        }, ms, TimeUnit.MILLISECONDS)
+        val gen = timeoutGen
+        timeout = runCatching {
+            timer.schedule(Runnable {
+                synchronized(lock) {
+                    if (gen != timeoutGen) return@Runnable
+                    if (state == CallState.IDLE || state == CallState.ENDED || state == CallState.IN_CALL) return@Runnable
+                    val i = info
+                    if (notifyPeer && i != null) links[i.peerId]?.conn?.send(Msg.Reject(i.callId, reason))
+                    if (state != CallState.IDLE && state != CallState.ENDED) end(reason)
+                }
+            }, ms, TimeUnit.MILLISECONDS)
+        }.getOrNull()
     }
 
-
     private fun cancelTimeout() {
+        timeoutGen++
         timeout?.cancel(false)
         timeout = null
+    }
+
+    companion object {
+        private const val MAX_PENDING_HANDSHAKES = 16
     }
 }

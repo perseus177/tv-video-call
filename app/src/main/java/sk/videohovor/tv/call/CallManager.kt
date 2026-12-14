@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import org.webrtc.SurfaceViewRenderer
 import sk.videohovor.tv.BuildConfig
 import sk.videohovor.tv.DiagLog
 import sk.videohovor.tv.TextureViewRenderer
@@ -21,9 +22,9 @@ import sk.videohovor.tv.signaling.CallInfo
 import sk.videohovor.tv.signaling.CallListener
 import sk.videohovor.tv.signaling.CallSignaling
 import sk.videohovor.tv.signaling.CallState
+import sk.videohovor.tv.signaling.LinkStatus
 import sk.videohovor.tv.signaling.Msg
 import sk.videohovor.tv.signaling.SignalLog
-import org.webrtc.SurfaceViewRenderer
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -34,14 +35,17 @@ object Devices {
 
 /**
  * Hovor v appke: spája signalizáciu (CallSignaling), médiá (CallMedia), zvonenie a stav pre UI.
- * Signalizácia beží, kým žije proces appky (FR2: zvoní, keď je appka otvorená).
+ *
+ * Signalizácia beží LEN keď je appka na obrazovke ([setForeground]). Mimo obrazovky je zariadenie
+ * pre druhú stranu „nedostupné“ a prebiehajúci hovor sa ukončí — inak by mikrofón zostal živý
+ * na pozadí a prichádzajúci hovor by zvonil bez obrazovky, na ktorej sa dá prijať.
  */
-object CallManager : CallListener {
+object CallManager {
 
     data class Ui(
         val state: CallState = CallState.IDLE,
         val info: CallInfo? = null,
-        /** Text po skončení hovoru (zobrazí sa na pár sekúnd). */
+        /** Text po skončení hovoru alebo pri probléme (zobrazí sa na pár sekúnd). */
         val endMessage: String? = null,
         val endAt: Long = 0,
     )
@@ -52,9 +56,20 @@ object CallManager : CallListener {
     private val _media = MutableStateFlow<CallMedia?>(null)
     val media: StateFlow<CallMedia?> = _media
 
+    /** Stav spojenia s každým kontaktom (id → stav) — pre bodku pri tlačidle „Volať …“. */
+    private val _links = MutableStateFlow<Map<String, LinkStatus>>(emptyMap())
+    val links: StateFlow<Map<String, LinkStatus>> = _links
+
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
     private var signaling: CallSignaling? = null
+    private var cfg: AppConfig = AppConfig.EMPTY
+    private var foreground = false
+    private var startError: String? = null
+    /** Poradové číslo inštancie signalizácie — oneskorené udalosti zo starej inštancie sa zahodia. */
+    private var generation = 0
+    /** Kamera „zahriata“ pre hovor (beží už počas zvonenia, aby sa chyba ukázala pred prijatím). */
+    private var warm = false
     private val ringer = Ringer()
 
     private val log = SignalLog { lvl, ev, data ->
@@ -67,29 +82,73 @@ object CallManager : CallListener {
 
     fun init(context: Context) {
         app = context.applicationContext
+        cfg = ConfigStore.config.value
         CoroutineScope(Dispatchers.Main).launch {
-            ConfigStore.config.collect { restart(it) }
+            ConfigStore.config.collect {
+                if (it != cfg) { // nová konfigurácia nahratá cez ADB
+                    cfg = it
+                    restart()
+                }
+            }
         }
     }
 
-    private fun restart(cfg: AppConfig) {
+    /** Appka je / nie je na obrazovke (MainActivity.onStart / onStop). */
+    fun setForeground(fg: Boolean) {
+        if (foreground == fg) return
+        foreground = fg
+        DiagLog.i("CALL", "foreground", mapOf("on" to fg))
+        // odchod z appky: hovor ukončiť hneď (druhá strana dostane HANGUP), nie ho nechať bežať na pozadí
+        if (!fg) signaling?.hangup()
+        restart()
+    }
+
+    private fun restart() {
         signaling?.stop()
         signaling = null
+        startError = null
+        generation++ // udalosti zo zastavenej inštancie sa už nespracujú…
+        applyState(CallState.IDLE, null, null) // …preto prípadný hovor upraceme tu (médiá, zvonenie, kamera)
+        _links.value = emptyMap()
+        if (!foreground) return
         if (cfg.deviceId == AppConfig.EMPTY.deviceId) {
             DiagLog.w("CALL", "signaling_off", mapOf("why" to "nenakonfigurované"))
             return
         }
-        val s = CallSignaling(cfg, BuildConfig.VERSION_NAME, log, this)
+        val gen = generation
+        val listener = object : CallListener {
+            override fun onState(state: CallState, info: CallInfo?, reason: String?) {
+                main.post { if (gen == generation) applyState(state, info, reason) }
+            }
+            override fun onMedia(msg: Msg) {
+                main.post { if (gen == generation) _media.value?.onRemote(msg) }
+            }
+            override fun onLinks(links: Map<String, LinkStatus>) {
+                main.post { if (gen == generation) _links.value = links }
+            }
+        }
+        val s = CallSignaling(cfg, BuildConfig.VERSION_NAME, log, listener)
         runCatching { s.start() }
             .onSuccess { signaling = s }
-            .onFailure { DiagLog.e("CALL", "signaling_start_failed", error = it) }
+            .onFailure {
+                startError = it.message ?: it.toString()
+                DiagLog.e("CALL", "signaling_start_failed", error = it)
+                s.stop()
+            }
     }
 
     fun call(contactId: String) {
         DiagLog.i("UI", "press_call", mapOf("contact" to contactId))
-        val s = signaling ?: return DiagLog.w("CALL", "call_without_signaling")
+        val s = signaling
+        if (s == null) {
+            val why = startError?.let { "Hovory sa nepodarilo spustiť: $it" } ?: "Hovory nie sú nastavené"
+            DiagLog.w("CALL", "call_without_signaling", mapOf("why" to why))
+            _ui.value = Ui(CallState.IDLE, null, why, System.currentTimeMillis())
+            return
+        }
         s.call(contactId)
     }
+
     fun accept() { DiagLog.i("UI", "press_accept"); signaling?.accept() }
     fun reject() { DiagLog.i("UI", "press_reject"); signaling?.reject() }
     fun hangup() { DiagLog.i("UI", "press_hangup", mapOf("state" to _ui.value.state.name)); signaling?.hangup() }
@@ -99,16 +158,7 @@ object CallManager : CallListener {
         _media.value?.start(local, remote)
     }
 
-    // ------------------------------------------------------------------ CallListener (vlákna siete)
-
-    override fun onState(state: CallState, info: CallInfo?, reason: String?) {
-        main.post { applyState(state, info, reason) }
-    }
-
-    override fun onMedia(msg: Msg) {
-        main.post { _media.value?.onRemote(msg) }
-    }
-
+    /** Vždy na hlavnom vlákne. */
     private fun applyState(state: CallState, info: CallInfo?, reason: String?) {
         // ID hovoru do všetkých záznamov už od zazvonenia (NFR9: logy oboch strán sa dajú spojiť)
         if (info != null) DiagLog.callId = info.callId
@@ -117,12 +167,22 @@ object CallManager : CallListener {
             CallState.OUTGOING_RINGING -> ringer.start(Ringer.Kind.RINGBACK)
             else -> ringer.stop()
         }
+        // Kamera sa rozbehne už pri spájaní/zvonení: povolenie USB a prípadná chyba sa ukážu PRED prijatím.
+        val active = state != CallState.IDLE && state != CallState.ENDED
+        if (active && !warm) {
+            warm = true
+            Devices.camera.acquireFrames()
+        }
         if (state == CallState.IN_CALL && info != null && _media.value == null) {
             _media.value = CallMedia(app, Devices.camera, info.callId, info.outgoing) { m -> signaling?.sendMedia(m) }
         }
-        if (state == CallState.ENDED || state == CallState.IDLE) {
+        if (!active) {
             _media.value?.stop()
             _media.value = null
+            if (warm) {
+                warm = false
+                Devices.camera.releaseFrames()
+            }
         }
         if (state == CallState.ENDED) DiagLog.i("CALL", "call_ended", mapOf("reason" to reason, "text" to endText(reason, info)))
         if (state == CallState.IDLE) DiagLog.callId = null
@@ -140,8 +200,7 @@ object CallManager : CallListener {
             r.startsWith("declined") -> "$who hovor odmietol(a)"
             r.startsWith("busy") -> "$who práve telefonuje"
             r.startsWith("timeout") -> "Nikto neprijal"
-            r.startsWith("unreachable") || r.startsWith("connect_timeout") ->
-                "$who je nedostupný — je TV zapnutá a appka otvorená?"
+            r.startsWith("unreachable") -> "$who je nedostupný — je tam TV zapnutá a appka otvorená?"
             r.startsWith("version") -> "Iná verzia appky (${r.substringAfter(": ", "")}) — treba aktualizovať"
             r.startsWith("unknown") -> "Druhá strana nepozná toto zariadenie (konfigurácia kontaktov)"
             r.startsWith("connection_lost") -> "Spojenie sa prerušilo"
@@ -186,13 +245,15 @@ class Ringer {
         }
         val track = runCatching {
             AudioTrack.Builder()
+                // USAGE_MEDIA: na TV sa hlasitosť „zvonenia“ nedá spoľahlivo nastaviť (môže byť 0) —
+                // zvonenie má hrať rovnakou cestou a hlasitosťou ako zvuk hovoru.
                 .setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(rate)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                 .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build()
-        }.getOrNull() ?: return
+        }.onFailure { DiagLog.e("AUDIO", "ringer_failed", error = it) }.getOrNull() ?: return
         track.write(pcm, 0, n)
         try {
             while (running) {

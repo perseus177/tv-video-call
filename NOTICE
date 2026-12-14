@@ -1,0 +1,18 @@
+tv-video-call
+Copyright (c) 2026 the tv-video-call contributors. Licensed under the MIT License.
+
+This project is written with the help of an AI assistant (Claude).
+
+It builds on and, in binary form, bundles the following third-party components:
+
+- WebRTC (https://webrtc.org) — BSD 3-Clause License,
+  via stream-webrtc-android (https://github.com/GetStream/webrtc-android) — Apache License 2.0
+- webrtc-audio-processing (https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing)
+  — BSD 3-Clause License (AEC3, noise suppression, gain control)
+- Abseil (https://abseil.io) — Apache License 2.0
+- UVCAndroid (https://github.com/shiyinghan/UVCAndroid) — Apache License 2.0,
+  including libuvc (BSD), libusb (LGPL 2.1, dynamically linked) and libjpeg-turbo (BSD/IJG)
+- AndroidX, Jetpack Compose, Kotlin and kotlinx.coroutines — Apache License 2.0
+
+Each component remains under its own license. No source code of these components is
+contained in this repository; they are fetched at build time.

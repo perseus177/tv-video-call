@@ -29,7 +29,6 @@ import org.webrtc.RtpParameters
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
-import org.webrtc.SurfaceTextureHelper
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
@@ -89,7 +88,6 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
     private var source: VideoSource? = null
     private var track: VideoTrack? = null
     private var capturer: UvcVideoCapturer? = null
-    private var sth: SurfaceTextureHelper? = null
     private var pcSend: PeerConnection? = null
     private var pcRecv: PeerConnection? = null
     private var localRenderer: TextureViewRenderer? = null
@@ -130,8 +128,6 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
             PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                 .createInitializationOptions()
         )
-        // Podrobné logy WebRTC do logcat (tag org.webrtc.Logging / natívne): konfigurácia APM (AEC3 vs AECM).
-        runCatching { org.webrtc.Logging.enableLogToDebugOutput(org.webrtc.Logging.Severity.LS_INFO) }
         // Zvuk: mikrofón kamery (USB) → AEC/NS/AGC v softvéri (APM) → Opus; prehrávanie cez HDMI (Denon).
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val usbMic = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
@@ -171,7 +167,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
             .createPeerConnectionFactory()
         factory = f
 
-        // --- zdroj videa: USB kamera cez SurfaceTextureHelper
+        // --- zdroj videa: USB kamera
         val src = f.createVideoSource(false)
         source = src
         // Bez SurfaceTextureHelper: kamera dáva snímky do pamäte (NV21), žiadne GL textúry.
@@ -259,7 +255,6 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         runCatching { pcRecv?.dispose() }
         runCatching { capturer?.dispose() }
         runCatching { source?.dispose() }
-        runCatching { sth?.dispose() }
         runCatching { audioSource?.dispose() }
         runCatching { factory?.dispose() }
         runCatching { adm?.release() }
@@ -268,7 +263,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         runCatching { localRenderer?.release() }
         runCatching { remoteRenderer?.release() }
         runCatching { eglBase.release() }
-        pcSend = null; pcRecv = null; capturer = null; source = null; sth = null; factory = null; track = null
+        pcSend = null; pcRecv = null; capturer = null; source = null; factory = null; track = null
         DiagLog.i("CALL", "loopback_stop")
         DiagLog.callId = null
     }

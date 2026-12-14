@@ -8,8 +8,12 @@ data class Contact(
     val id: String,
     /** Text tlačidla „Volať <label>“ (UI5). */
     val label: String,
-    /** Adresa druhej strany (v1: tailnet IP/hostname). */
-    val host: String,
+    /**
+     * Adresa druhej strany (LAN alebo tailnet IP/hostname). Prázdne = k tomuto kontaktu sa
+     * nepripájame, len čakáme, kým sa pripojí on (strana, ku ktorej cesta vedie len jedným smerom).
+     * Pozor: [id] musí byť deviceId druhej strany.
+     */
+    val host: String = "",
     val port: Int = AppConfig.DEFAULT_PORT,
     /** Zdieľaný kľúč — druhá strana ho musí poslať v HELLO, inak sa hovor odmietne. */
     val key: String,
@@ -55,11 +59,12 @@ data class AppConfig(
                 Contact(
                     id = c.getString("id").trim(),
                     label = c.getString("label").trim(),
-                    host = c.getString("host").trim(),
+                    host = c.optString("host", "").trim(),
                     port = c.optInt("port", DEFAULT_PORT),
                     key = c.getString("key"),
                 ).also {
-                    require(it.id.isNotEmpty() && it.label.isNotEmpty() && it.host.isNotEmpty()) { "kontakt $i: prázdne id/label/host" }
+                    require(it.id.isNotEmpty() && it.label.isNotEmpty()) { "kontakt $i: prázdne id/label" }
+                    require(it.id != deviceId) { "kontakt ${it.id}: id je rovnaké ako deviceId tohto zariadenia" }
                     require(it.key.length >= 16) { "kontakt ${it.id}: kľúč musí mať aspoň 16 znakov" }
                     require(it.port in 1..65535) { "kontakt ${it.id}: neplatný port" }
                 }

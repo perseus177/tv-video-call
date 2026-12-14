@@ -10,6 +10,7 @@ import com.herohan.uvcapp.ICameraHelper
 import com.serenegiant.usb.Size
 import com.serenegiant.usb.UVCCamera
 import com.serenegiant.usb.IFrameCallback
+import java.nio.ByteBuffer
 import com.serenegiant.usb.UVCParam
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
@@ -57,8 +58,21 @@ class UvcCameraController {
     private var device: UsbDevice? = null
     private var surface: SurfaceTexture? = null
     private var surfaceAttached = false
-    /** Režim bez grafiky: snímky (NV21) do pamäte cez callback, bez Surface/GL (pre hovor). */
-    private var frameCallback: IFrameCallback? = null
+    /**
+     * Režim bez grafiky (pre hovor): snímky NV21 do pamäte, bez Surface/GL. Na Tegre zdieľanie OES
+     * textúr medzi viacerými GL kontextmi viedlo k čiernym snímkam a zaseknutiu GPU (2026-12-14).
+     * [frameUsers] = počet odberateľov (zahrievanie pri zvonení + samotné snímanie hovoru).
+     */
+    private var frameUsers = 0
+    private val framesEnabled get() = frameUsers > 0
+    @Volatile private var frameSink: ((ByteBuffer) -> Unit)? = null
+    /** Jediný callback voči knižnici — odberateľ sa mení len cez [frameSink], knižnica nič neprepína. */
+    private val nv21Callback = IFrameCallback { buf ->
+        main.post { onFrame() }
+        frameSink?.invoke(buf)
+    }
+    private var lastReleaseAt = 0L
+    private var gaveUpAt = 0L
     private var previewStarted = false
     /**
      * Predvolene NIE: kamera si fps volí sama (pri svetle 30, v tme 15 s dlhšou expozíciou).
@@ -90,8 +104,16 @@ class UvcCameraController {
         if (wantRunning) return
         wantRunning = true
         recoveryStep = 0
+        gaveUpAt = 0L
         DiagLog.i("CAMERA", "start")
-        createHelperAndSelect()
+        // Tesne po uvoľnení (napr. prechod z Testu kamery do hovoru) knižnica ešte zatvára USB — chvíľu počkáme.
+        val wait = (lastReleaseAt + REOPEN_DELAY_MS - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (wait == 0L) {
+            createHelperAndSelect()
+        } else {
+            update { copy(state = State.OPENING, message = "") }
+            main.postDelayed({ if (wantRunning && helper == null) createHelperAndSelect() }, wait)
+        }
         main.postDelayed(watchdog, WATCHDOG_MS)
     }
 
@@ -120,7 +142,6 @@ class UvcCameraController {
         if (helper?.isCameraOpened == true) applyPowerLine()
     }
 
-    /** UI odovzdá SurfaceTexture z TextureView (alebo null, keď zanikne). */
     /** Je pripojená nejaká USB (UVC) kamera? */
     fun hasUvcDevice(context: android.content.Context): Boolean = runCatching {
         val usb = context.getSystemService(android.content.Context.USB_SERVICE) as android.hardware.usb.UsbManager
@@ -131,24 +152,49 @@ class UvcCameraController {
     val frameWidth: Int get() = chosen?.width ?: 1920
     val frameHeight: Int get() = chosen?.height ?: 1080
 
-    /**
-     * Snímky do pamäte (NV21) bez grafiky — pre hovor. Na Tegre zdieľanie OES textúr medzi
-     * viacerými GL kontextmi (knižnica kamery, WebRTC, náhľady) vedie k čiernym snímkam
-     * a nakoniec k zaseknutiu GPU (zistené 2026-12-14). null = vypnúť.
-     */
-    fun setFrameCallback(cb: IFrameCallback?) {
-        frameCallback = cb
+    /** Kam idú snímky NV21 (volá sa na vlákne kamery; buffer platí len počas volania). null = nikam. */
+    fun setFrameSink(sink: ((ByteBuffer) -> Unit)?) {
+        frameSink = sink
+    }
+
+    /** Pribudol odberateľ snímok do pamäte. Prvý odberateľ zapne režim bez grafiky. */
+    fun acquireFrames() {
+        frameUsers++
+        if (frameUsers == 1) applyFrameMode(true)
+    }
+
+    /** Odberateľ skončil. Posledný vypne režim bez grafiky. */
+    fun releaseFrames() {
+        if (frameUsers == 0) return
+        frameUsers--
+        if (frameUsers == 0) applyFrameMode(false)
+    }
+
+    private fun applyFrameMode(on: Boolean) {
+        DiagLog.i("CAMERA", "frame_mode", mapOf("on" to on))
         val h = helper ?: return
-        DiagLog.i("CAMERA", "frame_callback", mapOf("enabled" to (cb != null)))
         if (!h.isCameraOpened) return
-        h.setFrameCallback(cb, UVCCamera.PIXEL_FORMAT_NV21)
-        if (cb != null && !previewStarted) {
-            h.startPreview()
-            previewStarted = true
-            DiagLog.i("CAMERA", "preview_start", mapOf("mode" to "callback"))
+        if (on) {
+            h.setFrameCallback(nv21Callback, UVCCamera.PIXEL_FORMAT_NV21)
+            if (!previewStarted) {
+                openRequestedAt = System.currentTimeMillis()
+                update { copy(openSeq = openSeq + 1, state = State.OPENING) }
+                h.startPreview()
+                previewStarted = true
+                DiagLog.i("CAMERA", "preview_start", mapOf("mode" to "callback"))
+            }
+        } else {
+            runCatching { h.setFrameCallback(null, UVCCamera.PIXEL_FORMAT_NV21) }
+            if (!surfaceAttached && previewStarted) {
+                // nikto snímky neodoberá → zastaviť (inak by watchdog hlásil, že snímky prestali chodiť)
+                runCatching { h.stopPreview() }
+                previewStarted = false
+                update { copy(state = State.OPENING, fps = 0f, message = "") }
+            }
         }
     }
 
+    /** UI odovzdá SurfaceTexture z TextureView. */
     fun setSurface(st: SurfaceTexture) {
         if (surface != null && surface !== st) detachSurface()
         surface = st
@@ -343,14 +389,14 @@ class UvcCameraController {
         logControls()
         lockFrameRate()
         applyPowerLine()
-        frameCallback?.let { h.setFrameCallback(it, UVCCamera.PIXEL_FORMAT_NV21) }
+        if (framesEnabled) h.setFrameCallback(nv21Callback, UVCCamera.PIXEL_FORMAT_NV21)
         attachSurfaceAndStart()
     }
 
     private fun attachSurfaceAndStart() {
         val h = helper ?: return
         val st = surface ?: run {
-            if (frameCallback != null && !previewStarted) {
+            if (framesEnabled && !previewStarted) {
                 h.startPreview()
                 previewStarted = true
                 DiagLog.i("CAMERA", "preview_start", mapOf("mode" to "callback"))
@@ -393,6 +439,7 @@ class UvcCameraController {
         device = null
         surfaceAttached = false
         previewStarted = false
+        lastReleaseAt = System.currentTimeMillis()
     }
 
     private val watchdog = object : Runnable {
@@ -406,9 +453,16 @@ class UvcCameraController {
             val now = System.currentTimeMillis()
             when (_status.value.state) {
                 State.OPENING, State.RECOVERING ->
-                    if ((surfaceAttached || frameCallback != null) && previewStarted && now - openRequestedAt > FIRST_FRAME_TIMEOUT_MS) recover("no_first_frame")
+                    if ((surfaceAttached || framesEnabled) && previewStarted && now - openRequestedAt > FIRST_FRAME_TIMEOUT_MS) recover("no_first_frame")
                 State.STREAMING ->
                     if (now - lastFrameAt > FRAME_GAP_TIMEOUT_MS) recover("frames_stopped")
+                State.ERROR ->
+                    // po vzdaní sa to skúšame znova úplným resetom (hovor môže trvať dlho) — nie po zamietnutom povolení
+                    if (gaveUpAt > 0 && now - gaveUpAt > RETRY_AFTER_GIVEUP_MS) {
+                        gaveUpAt = 0L
+                        recoveryStep = 2
+                        recover("retry_after_giveup")
+                    }
                 else -> Unit
             }
         }
@@ -445,7 +499,8 @@ class UvcCameraController {
             }
             else -> {
                 DiagLog.e("CAMERA", "recover_gave_up", mapOf("reason" to reason))
-                update { copy(state = State.ERROR, message = "Kamera neodpovedá ani po resete. Odpojte a pripojte kameru.") }
+                gaveUpAt = System.currentTimeMillis()
+                update { copy(state = State.ERROR, message = "Kamera neodpovedá ani po resete — skúšam ďalej. Pomôcť môže odpojiť a pripojiť kameru.") }
             }
         }
     }
@@ -534,6 +589,8 @@ class UvcCameraController {
     companion object {
         private const val LOGITECH = 0x046d
         private const val WATCHDOG_MS = 500L
+        private const val REOPEN_DELAY_MS = 600L
+        private const val RETRY_AFTER_GIVEUP_MS = 10_000L
         private const val FIRST_FRAME_TIMEOUT_MS = 4000L
         private const val FRAME_GAP_TIMEOUT_MS = 2000L
     }

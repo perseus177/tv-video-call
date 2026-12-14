@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.view.TextureView
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +47,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -96,7 +97,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mic = MicMeter(applicationContext)
         permissionsGranted.value = hasPermissions()
         if (!permissionsGranted.value) requestPermissions()
@@ -108,6 +108,17 @@ class MainActivity : ComponentActivity() {
                 onRequestPermissions = { requestPermissions() },
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        CallManager.setForeground(true)
+    }
+
+    override fun onStop() {
+        // Appka zmizla z obrazovky (Domov, iná appka, uspanie): hovor sa ukončí a zariadenie je „nedostupné“.
+        CallManager.setForeground(false)
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -135,15 +146,20 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
     val firstFocus = remember { FocusRequester() }
     val callUi by CallManager.ui.collectAsState()
     val config by ConfigStore.config.collectAsState()
+    val links by CallManager.links.collectAsState()
     val inCallFlow = callUi.state != CallState.IDLE && callUi.state != CallState.ENDED
     LaunchedEffect(fullscreen, loopback, inCallFlow) {
         if (!fullscreen && !loopback && !inCallFlow) runCatching { firstFocus.requestFocus() }
     }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
+        // TV nesmie zaspať počas hovoru a testov — v menu áno (inak by pri otvorenej appke svietila donekonečna).
+        KeepScreenOn(inCallFlow || loopback || fullscreen || (screen == Screen.CAMERA && granted))
+
         // ---- hovor má prednosť pred všetkým (UI7, UI8)
         if (inCallFlow) {
-            if (granted && callUi.state == CallState.IN_CALL) CameraLifecycle(camera, null)
+            // Kamera beží už od spájania/zvonenia (NFR6: chyba kamery sa ukáže pred prijatím hovoru).
+            if (granted) CameraLifecycle(camera, null)
             when (callUi.state) {
                 CallState.INCOMING_RINGING -> IncomingCallScreen(callUi.info?.peerName ?: "?")
                 CallState.IN_CALL -> InCallScreen()
@@ -179,7 +195,16 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
                     SidebarItem("Volať…", screen == Screen.CALL) { screen = Screen.CALL }
                 } else {
                     config.contacts.forEach { c ->
-                        SidebarItem("Volať ${c.label}", false) { CallManager.call(c.id) }
+                        val link = links[c.id]
+                        val (sub, subColor) = when {
+                            link?.up == true -> "● pripojené" to Ok
+                            link?.reason?.startsWith("version") == true -> "⚠ iná verzia appky" to Warn
+                            link?.reason?.startsWith("unknown") == true -> "⚠ nespárované" to Warn
+                            else -> "○ nedostupné" to Color.Gray
+                        }
+                        SidebarItem("Volať ${c.label}", false, subtitle = sub, subtitleColor = subColor) {
+                            CallManager.call(c.id)
+                        }
                     }
                 }
                 SidebarItem("Test kamery", screen == Screen.CAMERA, Modifier.focusRequester(firstFocus)) {
@@ -193,7 +218,6 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
             }
             // ------------------------------------------------ STRED
             Box(Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp)) {
-                EndBanner(callUi)
                 when (screen) {
                     Screen.CALL -> CallPlaceholder()
                     Screen.CAMERA -> CameraTestScreen(camera, mic, granted, onRequestPermissions) { fullscreen = true }
@@ -201,13 +225,18 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
                     Screen.LOG -> LogScreen()
                     Screen.LOOPBACK -> LoopbackIntro(granted) { loopback = true }
                 }
+                EndBanner(callUi) // až po obsahu → kreslí sa navrchu
             }
         }
     }
 }
 
 @Composable
-fun SidebarItem(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun SidebarItem(
+    text: String, selected: Boolean, modifier: Modifier = Modifier,
+    subtitle: String? = null, subtitleColor: Color = Color.Gray,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     Box(
@@ -225,8 +254,38 @@ fun SidebarItem(text: String, selected: Boolean, modifier: Modifier = Modifier, 
             .clickable(interactionSource = interaction, indication = null) { onClick() }
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        Text(text, color = if (focused) Color.Black else Color.White, fontSize = 20.sp,
-            fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Normal)
+        Column {
+            Text(text, color = if (focused) Color.Black else Color.White, fontSize = 20.sp,
+                fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Normal)
+            if (subtitle != null) {
+                Text(subtitle, color = if (focused) Color.Black else subtitleColor, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+/** Drží obrazovku zapnutú, len kým je [active]. */
+@Composable
+fun KeepScreenOn(active: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(active) {
+        view.keepScreenOn = active
+        onDispose { view.keepScreenOn = false }
+    }
+}
+
+/**
+ * Zavolá [action] hneď, ako appka zmizne z obrazovky. Pozor: prekreslenie Compose je vtedy pozastavené,
+ * takže čo má skončiť okamžite (kamera, mikrofón, hovor), musí sa ukončiť priamo tu, nie zmenou stavu UI.
+ */
+@Composable
+fun OnAppStop(action: () -> Unit) {
+    val owner = LocalLifecycleOwner.current
+    val current by rememberUpdatedState(action)
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) current() }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
     }
 }
 
@@ -555,6 +614,11 @@ fun LoopbackScreen(camera: UvcCameraController, onExit: () -> Unit) {
     }
     LaunchedEffect(Unit) { runCatching { exitFocus.requestFocus() } }
     DisposableEffect(Unit) { onDispose { call.stop() } }
+    // Na pozadí by inak ďalej snímal mikrofón a púšťal váš hlas do reproduktorov.
+    OnAppStop {
+        call.stop()
+        onExit()
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
