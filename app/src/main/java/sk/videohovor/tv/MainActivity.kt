@@ -56,6 +56,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val BgDark = Color(0xFF101820)
@@ -117,10 +124,19 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onRequestPermissions: () -> Unit) {
     var screen by remember { mutableStateOf(Screen.CAMERA) }
+    var fullscreen by remember { mutableStateOf(false) }
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    LaunchedEffect(fullscreen) { if (!fullscreen) runCatching { firstFocus.requestFocus() } }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
+        // Kamera beží, kým je vybraný Test kamery — aj pri prepnutí na celú obrazovku.
+        if (screen == Screen.CAMERA && granted) CameraLifecycle(camera, mic)
+
+        if (fullscreen) {
+            FullscreenPreview(camera) { fullscreen = false }
+            return@MaterialTheme
+        }
+
         // Bezpečná zóna TV: ~5 % okraj (48 dp vodorovne, 27 dp zvisle), niektoré TV kraje orežú.
         Row(Modifier.fillMaxSize().background(BgDark).padding(horizontal = 48.dp, vertical = 27.dp)) {
             // ------------------------------------------------ SIDEBAR (UI1, UI9)
@@ -142,7 +158,7 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
             Box(Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp)) {
                 when (screen) {
                     Screen.CALL -> CallPlaceholder()
-                    Screen.CAMERA -> CameraTestScreen(camera, mic, granted, onRequestPermissions)
+                    Screen.CAMERA -> CameraTestScreen(camera, mic, granted, onRequestPermissions) { fullscreen = true }
                     Screen.INFO -> InfoScreen()
                     Screen.LOG -> LogScreen()
                 }
@@ -214,6 +230,7 @@ fun CameraTestScreen(
     mic: MicMeter,
     granted: Boolean,
     onRequestPermissions: () -> Unit,
+    onFullscreen: () -> Unit,
 ) {
     if (!granted) {
         Column {
@@ -222,24 +239,6 @@ fun CameraTestScreen(
             Box(Modifier.width(260.dp)) { TvButton("Povoliť", onClick = onRequestPermissions) }
         }
         return
-    }
-
-    // Kamera a mikrofón bežia len keď je appka na obrazovke (po návrate sa znovu spustia).
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> { camera.start(); mic.start() }
-                Lifecycle.Event.ON_STOP -> { camera.stop(); mic.stop() }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            camera.stop()
-            mic.stop()
-        }
     }
 
     val cs by camera.status.collectAsState()
@@ -252,22 +251,7 @@ fun CameraTestScreen(
         // ---------------------------------------------- živý náhľad (UI2)
         Column(Modifier.weight(1f)) {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
-                AndroidView(
-                    factory = { ctx ->
-                        TextureView(ctx).apply {
-                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = camera.setSurface(st)
-                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
-                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                    camera.setSurface(null)
-                                    return true
-                                }
-                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = camera.onFrame()
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                CameraPreview(camera, Modifier.fillMaxSize())
                 if (cs.state != UvcCameraController.State.STREAMING) {
                     Text(
                         cs.message.ifEmpty { stateText(cs.state) },
@@ -295,6 +279,10 @@ fun CameraTestScreen(
             Stat("Štart kamery", if (cs.firstFrameMs >= 0) "${cs.firstFrameMs} ms" else "-")
             Stat("Zotavení", cs.recoveries.toString(), if (cs.recoveries == 0) Color.White else Warn)
             Spacer(Modifier.height(12.dp))
+            TvButton("⛶ Na celú obrazovku", onClick = onFullscreen)
+            TvButton(
+                if (cs.fpsLocked) "Režim: Plynulosť (30 fps)" else "Režim: Jas (fps môže klesnúť)"
+            ) { camera.setFpsLocked(!cs.fpsLocked) }
             TvButton("🔊 Testovací tón") { TestTone.play() }
             TvButton(if (stressRunning) "Záťažový test beží…" else "Záťažový test 30×", enabled = !stressRunning) {
                 stressRunning = true
@@ -307,6 +295,99 @@ fun CameraTestScreen(
                 Spacer(Modifier.height(6.dp))
                 Text(stressText, color = Color.LightGray, fontSize = 16.sp)
             }
+        }
+    }
+}
+
+/** Spúšťa/zastavuje kameru a mikrofón podľa toho, či je appka na obrazovke. */
+@Composable
+fun CameraLifecycle(camera: UvcCameraController, mic: MicMeter) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> { camera.start(); mic.start() }
+                Lifecycle.Event.ON_STOP -> { camera.stop(); mic.stop() }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            camera.stop()
+            mic.stop()
+        }
+    }
+
+}
+
+/** Živý náhľad z kamery (TextureView; každé prekreslenie = jeden snímok pre počítadlo fps). */
+@Composable
+fun CameraPreview(camera: UvcCameraController, modifier: Modifier = Modifier) {
+    AndroidView(
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = camera.setSurface(st)
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        camera.surfaceDestroyed(st)
+                        return true
+                    }
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = camera.onFrame()
+                }
+            }
+        },
+        modifier = modifier,
+    )
+}
+
+/** Kamera na celú obrazovku; návrat tlačidlom Späť alebo OK. */
+@Composable
+fun FullscreenPreview(camera: UvcCameraController, onExit: () -> Unit) {
+    val cs by camera.status.collectAsState()
+    val focus = remember { FocusRequester() }
+    var showHint by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        runCatching { focus.requestFocus() }
+        delay(4000)
+        showHint = false
+    }
+    BackHandler(onBack = onExit)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(focus)
+            .focusable()
+            .onKeyEvent { e ->
+                val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
+                if (ok && e.type == KeyEventType.KeyUp) onExit()
+                ok
+            }
+    ) {
+        CameraPreview(camera, Modifier.fillMaxSize())
+        // Malý ukazovateľ v bezpečnej zóne (pre testovanie).
+        Text(
+            "%.0f fps · %s".format(cs.fps, if (cs.fpsLocked) "plynulosť" else "jas"),
+            color = Color.White, fontSize = 16.sp,
+            modifier = Modifier.align(Alignment.TopEnd).padding(horizontal = 48.dp, vertical = 27.dp)
+                .background(Color(0x88000000)).padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+        if (showHint) {
+            Text(
+                "Späť alebo OK = návrat",
+                color = Color.White, fontSize = 20.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp)
+                    .background(Color(0xAA000000)).padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+        if (cs.state != UvcCameraController.State.STREAMING) {
+            Text(
+                cs.message.ifEmpty { stateText(cs.state) },
+                color = Color.White, fontSize = 22.sp,
+                modifier = Modifier.align(Alignment.Center).background(Color(0xAA000000)).padding(12.dp),
+            )
         }
     }
 }

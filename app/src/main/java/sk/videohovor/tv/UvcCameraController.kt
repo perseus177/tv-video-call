@@ -42,6 +42,8 @@ class UvcCameraController {
         val message: String = "",
         val openSeq: Int = 0,
         val firstFrameSeq: Int = 0,
+        /** true = plynulosť (fps sa neznižuje), false = jas (kamera smie znížiť fps pri slabom svetle). */
+        val fpsLocked: Boolean = true,
     )
 
     private val _status = MutableStateFlow(Status())
@@ -52,6 +54,8 @@ class UvcCameraController {
     private var device: UsbDevice? = null
     private var surface: SurfaceTexture? = null
     private var surfaceAttached = false
+    private var previewStarted = false
+    private var lockFps = true
     private var chosen: Size? = null
 
     private var wantRunning = false
@@ -84,20 +88,31 @@ class UvcCameraController {
         wantRunning = false
         main.removeCallbacks(watchdog)
         releaseHelper()
-        update { Status(state = State.STOPPED) }
+        update { Status(state = State.STOPPED, fpsLocked = lockFps) }
         DiagLog.i("CAMERA", "stop")
     }
 
+    /** Testovací prepínač: plynulosť (30 fps) vs. jas (kamera smie pri slabom svetle znížiť fps). */
+    fun setFpsLocked(locked: Boolean) {
+        lockFps = locked
+        update { copy(fpsLocked = locked) }
+        DiagLog.i("CAMERA", "fps_mode", mapOf("locked" to locked))
+        if (helper?.isCameraOpened == true) lockFrameRate()
+    }
+
     /** UI odovzdá SurfaceTexture z TextureView (alebo null, keď zanikne). */
-    fun setSurface(st: SurfaceTexture?) {
-        if (st == null) {
-            detachSurface()
-            surface = null
-            return
-        }
+    fun setSurface(st: SurfaceTexture) {
+        if (surface != null && surface !== st) detachSurface()
         surface = st
         val h = helper ?: return
         if (h.isCameraOpened && !surfaceAttached) attachSurfaceAndStart()
+    }
+
+    /** UI hlási zánik plochy; ignoruje sa, ak už medzitým prišla nová (prepnutie na celú obrazovku). */
+    fun surfaceDestroyed(st: SurfaceTexture) {
+        if (surface !== st) return
+        detachSurface()
+        surface = null
     }
 
     /** Volá UI pri každom novom snímku (TextureView.onSurfaceTextureUpdated). */
@@ -145,6 +160,7 @@ class UvcCameraController {
                 closeWaiter = waiter
                 detachSurface()
                 h.stopPreview()
+                previewStarted = false
                 h.closeCamera()
                 withTimeoutOrNull(3000) { waiter.await() }
                     ?: DiagLog.w("CAMERA", "stress_close_timeout", mapOf("cycle" to i))
@@ -205,6 +221,7 @@ class UvcCameraController {
         override fun onCameraClose(device: UsbDevice?) {
             DiagLog.i("CAMERA", "camera_close")
             surfaceAttached = false
+            previewStarted = false
             closeWaiter?.complete(Unit)
         }
 
@@ -283,8 +300,13 @@ class UvcCameraController {
         chosen?.let { st.setDefaultBufferSize(it.width, it.height) }
         h.addSurface(st, false)
         surfaceAttached = true
-        h.startPreview()
-        DiagLog.i("CAMERA", "preview_start")
+        if (!previewStarted) {
+            h.startPreview()
+            previewStarted = true
+            DiagLog.i("CAMERA", "preview_start")
+        } else {
+            DiagLog.i("CAMERA", "surface_switched")
+        }
     }
 
     private fun detachSurface() {
@@ -308,6 +330,7 @@ class UvcCameraController {
         helper = null
         device = null
         surfaceAttached = false
+        previewStarted = false
     }
 
     private val watchdog = object : Runnable {
@@ -340,11 +363,13 @@ class UvcCameraController {
                 openRequestedAt = System.currentTimeMillis()
                 update { copy(openSeq = openSeq + 1) }
                 runCatching { h?.stopPreview(); h?.startPreview() }
+                previewStarted = true
             }
             2 -> {
                 // 2) zatvoriť a znovu otvoriť kameru
                 detachSurface()
                 runCatching { h?.stopPreview(); h?.closeCamera() }
+                previewStarted = false
                 openRequestedAt = System.currentTimeMillis()
                 main.postDelayed({ if (wantRunning) openCamera() }, 500)
             }
@@ -390,8 +415,9 @@ class UvcCameraController {
                 DiagLog.w("CAMERA", "ae_priority_unsupported")
                 return
             }
+            val want = if (lockFps) 0 else 1
             val before = c.getAutoExposurePriority()
-            if (before != 0) c.setAutoExposurePriority(0)
+            if (before != want) c.setAutoExposurePriority(want)
             DiagLog.i("CAMERA", "ae_priority", mapOf("before" to before, "after" to c.getAutoExposurePriority()))
         }.onFailure { DiagLog.e("CAMERA", "ae_priority_failed", error = it) }
     }
