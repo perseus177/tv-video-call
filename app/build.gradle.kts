@@ -12,8 +12,8 @@ android {
         applicationId = "sk.videohovor.tv"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "0.1.8"
+        versionCode = 10
+        versionName = "0.2.0"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -55,4 +55,7 @@ dependencies {
 
     // UVC kamera priamo cez USB (libuvc) — Apache-2.0
     implementation("com.herohan:UVCAndroid:1.0.13")
+
+    // WebRTC (BSD) — prebuilt od GetStream, Apache-2.0
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
 }

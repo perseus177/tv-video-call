@@ -63,6 +63,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.delay
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
 import kotlinx.coroutines.launch
 
 private val BgDark = Color(0xFF101820)
@@ -73,7 +75,7 @@ private val Ok = Color(0xFF66BB6A)
 private val Warn = Color(0xFFFFB74D)
 private val Bad = Color(0xFFE57373)
 
-enum class Screen { CALL, CAMERA, INFO, LOG }
+enum class Screen { CALL, CAMERA, LOOPBACK, INFO, LOG }
 
 class MainActivity : ComponentActivity() {
 
@@ -125,12 +127,19 @@ class MainActivity : ComponentActivity() {
 fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onRequestPermissions: () -> Unit) {
     var screen by remember { mutableStateOf(Screen.CAMERA) }
     var fullscreen by remember { mutableStateOf(false) }
+    var loopback by remember { mutableStateOf(false) }
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(fullscreen) { if (!fullscreen) runCatching { firstFocus.requestFocus() } }
+    LaunchedEffect(fullscreen, loopback) { if (!fullscreen && !loopback) runCatching { firstFocus.requestFocus() } }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
         // Kamera beží, kým je vybraný Test kamery — aj pri prepnutí na celú obrazovku.
         if (screen == Screen.CAMERA && granted) CameraLifecycle(camera, mic)
+        if (loopback && granted) CameraLifecycle(camera, null)
+
+        if (loopback) {
+            LoopbackScreen(camera) { loopback = false }
+            return@MaterialTheme
+        }
 
         if (fullscreen) {
             FullscreenPreview(camera) { fullscreen = false }
@@ -150,6 +159,7 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
                     screen = Screen.CAMERA
                 }
                 SidebarItem("Info o zariadení", screen == Screen.INFO) { screen = Screen.INFO }
+                SidebarItem("Zrkadlový hovor", screen == Screen.LOOPBACK) { screen = Screen.LOOPBACK }
                 SidebarItem("Diagnostika", screen == Screen.LOG) { screen = Screen.LOG }
                 Spacer(Modifier.weight(1f))
                 Text("verzia ${BuildConfig.VERSION_NAME}", color = Color.Gray, fontSize = 16.sp)
@@ -161,6 +171,7 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
                     Screen.CAMERA -> CameraTestScreen(camera, mic, granted, onRequestPermissions) { fullscreen = true }
                     Screen.INFO -> InfoScreen()
                     Screen.LOG -> LogScreen()
+                    Screen.LOOPBACK -> LoopbackIntro(granted) { loopback = true }
                 }
             }
         }
@@ -192,11 +203,11 @@ fun SidebarItem(text: String, selected: Boolean, modifier: Modifier = Modifier, 
 }
 
 @Composable
-fun TvButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun TvButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     Box(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .clip(RoundedCornerShape(10.dp))
@@ -301,13 +312,13 @@ fun CameraTestScreen(
 
 /** Spúšťa/zastavuje kameru a mikrofón podľa toho, či je appka na obrazovke. */
 @Composable
-fun CameraLifecycle(camera: UvcCameraController, mic: MicMeter) {
+fun CameraLifecycle(camera: UvcCameraController, mic: MicMeter?) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> { camera.start(); mic.start() }
-                Lifecycle.Event.ON_STOP -> { camera.stop(); mic.stop() }
+                Lifecycle.Event.ON_START -> { camera.start(); mic?.start() }
+                Lifecycle.Event.ON_STOP -> { camera.stop(); mic?.stop() }
                 else -> Unit
             }
         }
@@ -315,7 +326,7 @@ fun CameraLifecycle(camera: UvcCameraController, mic: MicMeter) {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             camera.stop()
-            mic.stop()
+            mic?.stop()
         }
     }
 
@@ -473,3 +484,87 @@ fun TextLines(title: String, lines: List<String>) {
         }
     }
 }
+
+@Composable
+fun LoopbackIntro(granted: Boolean, onStart: () -> Unit) {
+    Column {
+        Text("Zrkadlový hovor (test)", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Obraz z kamery prejde celou cestou hovoru — hardvérové kódovanie, WebRTC spojenie, " +
+                "dekódovanie — a vráti sa na túto TV. Meria výkon Shieldu a oneskorenie pri 1080p.\n" +
+                "Zvuk sa v tomto teste neprenáša.",
+            color = Color.LightGray, fontSize = 18.sp,
+        )
+        Spacer(Modifier.height(16.dp))
+        Box(Modifier.width(320.dp)) {
+            TvButton("▶ Spustiť zrkadlový hovor", enabled = granted, onClick = onStart)
+        }
+    }
+}
+
+/** Zrkadlový hovor na celú obrazovku: prijatý obraz cez celú TV, vlastný v rohu (UI8), štatistiky. */
+@Composable
+fun LoopbackScreen(camera: UvcCameraController, onExit: () -> Unit) {
+    val context = LocalContext.current
+    val call = remember { LoopbackCall(context.applicationContext, camera) }
+    val stats by call.stats.collectAsState()
+    val cs by camera.status.collectAsState()
+    val exitFocus = remember { FocusRequester() }
+    var local by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    var remote by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+
+    BackHandler(onBack = onExit)
+    LaunchedEffect(local, remote) {
+        val l = local
+        val r = remote
+        if (l != null && r != null) call.start(l, r)
+    }
+    LaunchedEffect(Unit) { runCatching { exitFocus.requestFocus() } }
+    DisposableEffect(Unit) { onDispose { call.stop() } }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(
+            factory = { ctx ->
+                SurfaceViewRenderer(ctx).apply {
+                    init(call.eglBase.eglBaseContext, null)
+                    setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                    remote = this
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        AndroidView(
+            factory = { ctx ->
+                SurfaceViewRenderer(ctx).apply {
+                    init(call.eglBase.eglBaseContext, null)
+                    setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                    setZOrderMediaOverlay(true)
+                    local = this
+                }
+            },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 48.dp, vertical = 27.dp)
+                .width(256.dp).height(144.dp),
+        )
+        // Štatistiky v bezpečnej zóne
+        Column(
+            Modifier.align(Alignment.TopStart).padding(horizontal = 48.dp, vertical = 27.dp)
+                .background(Color(0x99000000)).padding(10.dp)
+        ) {
+            val ok = stats.recvFps >= 25
+            Text("Zrkadlový hovor · ${stats.state}", color = Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("Odoslané ${stats.sendRes} @ %.0f fps · %d kb/s".format(stats.sendFps, stats.bitrateKbps), color = Color.White, fontSize = 16.sp)
+            Text("Prijaté ${stats.recvRes} @ %.0f fps".format(stats.recvFps), color = if (ok) Ok else Warn, fontSize = 16.sp)
+            Text("Kodek ${stats.codec.removePrefix("video/")} · kóder ${stats.encoder}", color = Color.White, fontSize = 15.sp)
+            Text("Dekodér ${stats.decoder}", color = Color.White, fontSize = 15.sp)
+            Text("Kódovanie %.0f ms · buffer %.0f ms · dekódovanie %.0f ms ⇒ ~%.0f ms".format(
+                stats.encodeMs, stats.jitterMs, stats.decodeMs, stats.pipelineMs), color = Color.White, fontSize = 15.sp)
+            Text("CPU appky %.0f %% jadra · obmedzenie: %s · zahodené snímky %d · kamera %.0f fps".format(
+                stats.cpuPercent, stats.qualityLimit, stats.framesDropped, cs.fps), color = Color.LightGray, fontSize = 15.sp)
+        }
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp).width(220.dp)) {
+            TvButton("■ Ukončiť", modifier = Modifier.focusRequester(exitFocus), onClick = onExit)
+        }
+    }
+}
+
