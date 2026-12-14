@@ -54,7 +54,7 @@ Contacts are not in the code. Upload them over ADB (only the ADB shell may do th
 adb shell am broadcast --include-stopped-packages \
   -a sk.videohovor.tv.SET_CONFIG -n sk.videohovor.tv/.config.ConfigReceiver \
   --es json '{"deviceId":"living-room","displayName":"Living room","contacts":[
-    {"id":"parents","label":"Parents","host":"192.168.1.20","key":"<shared secret, 16+ chars>"}]}'
+    {"id":"parents","label":"Parents","host":"192.168.1.50","key":"<shared secret, 16+ chars>"}]}'
 ```
 
 - `deviceId` — this device; the other side must list it as a contact `id`.

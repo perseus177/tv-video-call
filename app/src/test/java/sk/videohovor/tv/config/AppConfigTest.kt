@@ -11,7 +11,7 @@ class AppConfigTest {
     fun platna_konfiguracia_a_spat() {
         val cfg = AppConfig.fromJson("""
             {"deviceId":"ba","displayName":"Obývačka","listenPort":47100,
-             "contacts":[{"id":"rodicia","label":"Rodičia","host":"192.168.1.20","key":"$key"}]}
+             "contacts":[{"id":"rodicia","label":"Rodičia","host":"192.168.1.50","key":"$key"}]}
         """)
         assertEquals("ba", cfg.deviceId)
         assertEquals("Rodičia", cfg.contacts.single().label)
