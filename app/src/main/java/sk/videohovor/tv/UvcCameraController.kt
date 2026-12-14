@@ -66,6 +66,7 @@ class UvcCameraController {
     private var stressRunning = false
     private var openRequestedAt = 0L
     private var lastFrameAt = 0L
+    private var lastFirstFrameAt = 0L
     private var fpsWindowStart = 0L
     private var fpsWindowFrames = 0
     private var lastFpsLogAt = 0L
@@ -125,6 +126,7 @@ class UvcCameraController {
         val s = _status.value
         if (s.firstFrameSeq < s.openSeq) {
             val ms = now - openRequestedAt
+            lastFirstFrameAt = now
             DiagLog.i("CAMERA", "first_frame", mapOf("ms" to ms, "seq" to s.openSeq, "size" to s.size))
             update { copy(state = State.STREAMING, firstFrameMs = ms, firstFrameSeq = openSeq, message = "") }
             if (recoveryStep > 0) DiagLog.i("CAMERA", "recovered", mapOf("afterStep" to recoveryStep))
@@ -169,10 +171,15 @@ class UvcCameraController {
                 withTimeoutOrNull(3000) { waiter.await() }
                     ?: DiagLog.w("CAMERA", "stress_close_timeout", mapOf("cycle" to i))
                 delay(300)
-                val seq = openCamera()
-                val ok = withTimeoutOrNull(5000) { status.first { it.firstFrameSeq >= seq } } != null
+                // CameraHelper.closeCamera() zavrie aj USB zariadenie (device_close), preto sa
+                // znovu otvára celé: selectDevice -> onDeviceOpen -> openCamera -> prvý snímok.
+                val seqBefore = _status.value.firstFrameSeq
+                val t0 = System.currentTimeMillis()
+                val d = device
+                if (d != null) h.selectDevice(d)
+                val ok = withTimeoutOrNull(5000) { status.first { it.firstFrameSeq > seqBefore } } != null
                 if (ok) {
-                    times += _status.value.firstFrameMs
+                    times += lastFirstFrameAt - t0
                 } else {
                     fails++
                     DiagLog.e("CAMERA", "stress_open_failed", mapOf("cycle" to i))
@@ -375,7 +382,9 @@ class UvcCameraController {
                 runCatching { h?.stopPreview(); h?.closeCamera() }
                 previewStarted = false
                 openRequestedAt = System.currentTimeMillis()
-                main.postDelayed({ if (wantRunning) openCamera() }, 500)
+                main.postDelayed({
+                    if (wantRunning) device?.let { helper?.selectDevice(it) } ?: openCamera()
+                }, 500)
             }
             3 -> {
                 // 3) úplný reset USB spojenia
