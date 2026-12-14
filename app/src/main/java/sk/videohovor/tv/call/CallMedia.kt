@@ -27,11 +27,13 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoCapturer
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import sk.videohovor.tv.DiagLog
 import sk.videohovor.tv.NativeAec
+import sk.videohovor.tv.TestPatternCapturer
 import sk.videohovor.tv.TextureViewRenderer
 import sk.videohovor.tv.UvcCameraController
 import sk.videohovor.tv.UvcVideoCapturer
@@ -73,7 +75,7 @@ class CallMedia(
     private var pc: PeerConnection? = null
     private var videoSource: VideoSource? = null
     private var audioSource: AudioSource? = null
-    private var capturer: UvcVideoCapturer? = null
+    private var capturer: VideoCapturer? = null
     private var localTrack: VideoTrack? = null
     private var localRenderer: TextureViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
@@ -124,7 +126,10 @@ class CallMedia(
         // video
         val vs = f.createVideoSource(false)
         videoSource = vs
-        val cap = UvcVideoCapturer(camera)
+        // Bez USB kamery (napr. druhá TV na domáci test) → testovací obraz.
+        val hasCamera = camera.hasUvcDevice(context)
+        val cap: VideoCapturer = if (hasCamera) UvcVideoCapturer(camera) else TestPatternCapturer(android.os.Build.MODEL)
+        DiagLog.i("CALL", "video_source", mapOf("camera" to hasCamera))
         capturer = cap
         cap.initialize(null, context, vs.capturerObserver)
         cap.startCapture(1920, 1080, 30)

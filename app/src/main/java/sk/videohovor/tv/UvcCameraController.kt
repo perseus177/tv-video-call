@@ -121,6 +121,12 @@ class UvcCameraController {
     }
 
     /** UI odovzdá SurfaceTexture z TextureView (alebo null, keď zanikne). */
+    /** Je pripojená nejaká USB (UVC) kamera? */
+    fun hasUvcDevice(context: android.content.Context): Boolean = runCatching {
+        val usb = context.getSystemService(android.content.Context.USB_SERVICE) as android.hardware.usb.UsbManager
+        usb.deviceList.values.any { isUvc(it) }
+    }.getOrDefault(false)
+
     /** Rozmery aktuálne zvoleného formátu (pre callback režim). */
     val frameWidth: Int get() = chosen?.width ?: 1920
     val frameHeight: Int get() = chosen?.height ?: 1080

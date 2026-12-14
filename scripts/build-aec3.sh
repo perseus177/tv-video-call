@@ -58,3 +58,5 @@ X
 }
 
 build_abi arm64-v8a aarch64-linux-android aarch64 armv8-a
+# 32-bit ARM (staršie/lacnejšie Android TV, napr. Xiaomi Mi TV 4S, mnohé Philips)
+build_abi armeabi-v7a armv7a-linux-androideabi arm armv7-a

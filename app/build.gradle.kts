@@ -12,11 +12,11 @@ android {
         applicationId = "sk.videohovor.tv"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "0.5.0"
+        versionCode = 23
+        versionName = "0.5.1"
         ndk {
-            // Zatiaľ len arm64 (Shield). Vlastné AEC3 je predzostavené len pre arm64 (scripts/build-aec3.sh).
-            abiFilters += listOf("arm64-v8a")
+            // arm64 (Shield) + 32-bit ARM (iné Android TV, EXT4). AEC3 predzostavené pre obe (scripts/build-aec3.sh).
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
