@@ -9,3 +9,6 @@ captures/
 *.aab
 *.jks
 *.keystore
+app/src/main/cpp/prebuilt/
+.cxx/
+app/.cxx/

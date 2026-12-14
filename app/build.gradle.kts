@@ -12,10 +12,19 @@ android {
         applicationId = "sk.videohovor.tv"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20
-        versionName = "0.3.2"
+        versionCode = 21
+        versionName = "0.4.0"
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            // Zatiaľ len arm64 (Shield). Vlastné AEC3 je predzostavené len pre arm64 (scripts/build-aec3.sh).
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 

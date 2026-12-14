@@ -61,6 +61,11 @@ data class CallStats(
     val audioJbMs: Double = 0.0,
     val erl: Double = 0.0,
     val erle: Double = 0.0,
+    val aecOn: Boolean = true,
+    val aecDelayMs: Double = 0.0,
+    val aecRender: Long = 0,
+    val aecCapture: Long = 0,
+    val aecError: Int = 0,
 ) {
     /** Odhad oneskorenia spracovania (bez kamery a displeja): kódovanie + jitter buffer + dekódovanie. */
     val pipelineMs: Double get() = encodeMs + jitterMs + decodeMs
@@ -91,6 +96,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
     private var remoteRenderer: SurfaceViewRenderer? = null
     private var running = false
     private var adm: JavaAudioDeviceModule? = null
+    private var aec: NativeAec? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
     private var remoteAudio: AudioTrack? = null
@@ -146,9 +152,14 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         adm = audioModule
         DiagLog.i("AUDIO", "adm_created", mapOf("usbMic" to usbMic?.productName?.toString(), "aec" to "software(APM)"))
 
+        // Vlastné AEC3 (natívne) — vstavané AECM WebRTC na Androide nestačí.
+        val nativeAec = NativeAec()
+        aec = nativeAec
+
         val f = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())
             .setAudioDeviceModule(audioModule)
+            .setAudioProcessingFactory(nativeAec.factory)
             // Enkodér BEZ EGL kontextu = vstup z pamäte (I420), nie z textúry. S textúrou dával
             // OMX.Nvidia.h264.encoder občas úplne čierne snímky (FrameProbe: kamera čistá, prijaté
             // snímky s Y=15 aj pri dekodéri do pamäte) → blikanie.
@@ -193,7 +204,12 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         tuneSender(transceiver)
 
         // --- zvuk (potlačenie ozveny, šumu a automatické zosilnenie sú v WebRTC predvolene zapnuté)
-        val aSrc = f.createAudioSource(MediaConstraints())
+        // Vstavané spracovanie WebRTC vypnuté — robí ho vlastné AEC3 (NS, HPF, AGC2 vrátane).
+        val aConstraints = MediaConstraints().apply {
+            listOf("googEchoCancellation", "googAutoGainControl", "googNoiseSuppression", "googHighpassFilter")
+                .forEach { mandatory.add(MediaConstraints.KeyValuePair(it, "false")) }
+        }
+        val aSrc = f.createAudioSource(aConstraints)
         audioSource = aSrc
         val aTrack = f.createAudioTrack("audio0", aSrc)
         audioTrack = aTrack
@@ -225,6 +241,14 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         DiagLog.i("AUDIO", "loopback_audio", mapOf("on" to on))
     }
 
+    /** Testovací prepínač vlastného AEC3 (porovnanie s ozvenou / bez nej). */
+    fun toggleAec() {
+        val on = !_stats.value.aecOn
+        aec?.setEnabled(on)
+        _stats.value = _stats.value.copy(aecOn = on)
+        DiagLog.i("AUDIO", "aec_toggle", mapOf("on" to on))
+    }
+
     fun stop() {
         if (!running) return
         running = false
@@ -239,6 +263,8 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         runCatching { audioSource?.dispose() }
         runCatching { factory?.dispose() }
         runCatching { adm?.release() }
+        runCatching { aec?.release() }
+        aec = null
         runCatching { localRenderer?.release() }
         runCatching { remoteRenderer?.release() }
         runCatching { eglBase.release() }
@@ -402,8 +428,10 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
             lastAudioBytes = b; lastAudioTs = ts
             s = s.copy(audioKbps = kbps, audioCodec = aOut.str("codecId")?.let { sendReport.statsMap[it]?.str("mimeType") } ?: "-")
         }
-        if (aSrc != null) {
-            s = s.copy(micLevel = aSrc.double("audioLevel"), erl = aSrc.double("echoReturnLoss"), erle = aSrc.double("echoReturnLossEnhancement"))
+        if (aSrc != null) s = s.copy(micLevel = aSrc.double("audioLevel"))
+        aec?.stats()?.let { st ->
+            s = s.copy(erl = st.erl, erle = st.erle, aecDelayMs = st.delayMs,
+                aecRender = st.renderFrames, aecCapture = st.captureFrames, aecError = st.lastError)
         }
         if (aIn != null) {
             val jb = aIn.double("jitterBufferDelay")
@@ -426,6 +454,8 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
             "on" to s.audioOn, "codec" to s.audioCodec, "kbps" to s.audioKbps,
             "mic" to "%.3f".format(s.micLevel), "play" to "%.3f".format(s.playLevel),
             "jbMs" to "%.0f".format(s.audioJbMs), "erl" to "%.1f".format(s.erl), "erle" to "%.1f".format(s.erle),
+            "aecOn" to s.aecOn, "aecDelayMs" to "%.0f".format(s.aecDelayMs),
+            "aecRender" to s.aecRender, "aecCapture" to s.aecCapture, "aecErr" to s.aecError,
         ))
     }
 
