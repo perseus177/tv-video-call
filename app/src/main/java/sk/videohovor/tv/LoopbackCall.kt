@@ -124,6 +124,8 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
             PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                 .createInitializationOptions()
         )
+        // Podrobné logy WebRTC do logcat (tag org.webrtc.Logging / natívne): konfigurácia APM (AEC3 vs AECM).
+        runCatching { org.webrtc.Logging.enableLogToDebugOutput(org.webrtc.Logging.Severity.LS_INFO) }
         // Zvuk: mikrofón kamery (USB) → AEC/NS/AGC v softvéri (APM) → Opus; prehrávanie cez HDMI (Denon).
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val usbMic = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
