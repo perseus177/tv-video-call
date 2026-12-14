@@ -35,21 +35,9 @@
             </intent-filter>
         </activity>
 
-        <!-- Neviditeľný príjemca pripojenia USB kamery: po jednorazovom „Použiť predvolene“
-             si systém povolenie zapamätá a appka sa po reštarte Shieldu NEotvára. -->
-        <activity
-            android:name=".UsbAttachActivity"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.NoDisplay">
-            <intent-filter>
-                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
-            </intent-filter>
-            <meta-data
-                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
-                android:resource="@xml/device_filter" />
-        </activity>
+        <!-- Zámerne BEZ intent-filtra USB_DEVICE_ATTACHED: Android 11 na Shielde pri kamere
+             s mikrofónom nedovolí „Použiť predvolene“ (chybne hlási chýbajúce povolenie na
+             nahrávanie), takže filter by len spôsobil otázku po každom štarte Shieldu.
+             Povolenie USB si appka vypýta pri prvom otvorení kamery (raz po každom reštarte). -->
     </application>
 </manifest>

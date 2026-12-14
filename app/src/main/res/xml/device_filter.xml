@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- Ľubovoľné UVC zariadenie (USB trieda 14 = Video). -->
-    <usb-device class="14" />
-    <!-- Logitech (0x046d = 1133), napr. C920 046d:0892. -->
-    <usb-device vendor-id="1133" />
-</resources>
