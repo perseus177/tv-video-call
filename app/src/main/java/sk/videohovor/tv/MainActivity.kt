@@ -514,7 +514,7 @@ fun LoopbackScreen(camera: UvcCameraController, onExit: () -> Unit) {
     val stats by call.stats.collectAsState()
     val cs by camera.status.collectAsState()
     val exitFocus = remember { FocusRequester() }
-    var local by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    var local by remember { mutableStateOf<TextureViewRenderer?>(null) }
     var remote by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
 
     BackHandler(onBack = onExit)
@@ -539,10 +539,8 @@ fun LoopbackScreen(camera: UvcCameraController, onExit: () -> Unit) {
         )
         AndroidView(
             factory = { ctx ->
-                SurfaceViewRenderer(ctx).apply {
-                    init(call.eglBase.eglBaseContext, null)
-                    setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
-                    setZOrderMediaOverlay(true)
+                TextureViewRenderer(ctx).apply {
+                    init(call.eglBase.eglBaseContext)
                     local = this
                 }
             },

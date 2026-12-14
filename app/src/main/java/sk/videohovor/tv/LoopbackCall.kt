@@ -71,7 +71,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
     private var sth: SurfaceTextureHelper? = null
     private var pcSend: PeerConnection? = null
     private var pcRecv: PeerConnection? = null
-    private var localRenderer: SurfaceViewRenderer? = null
+    private var localRenderer: TextureViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
     private var running = false
     private val recvProbe = FrameProbe("RECEIVE")
@@ -88,7 +88,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
     private var lastCpuTicks = 0L
     private var lastCpuAt = 0L
 
-    fun start(local: SurfaceViewRenderer, remote: SurfaceViewRenderer) {
+    fun start(local: TextureViewRenderer, remote: SurfaceViewRenderer) {
         if (running) return
         running = true
         localRenderer = local
