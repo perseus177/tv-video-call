@@ -121,12 +121,13 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
-        Row(Modifier.fillMaxSize().background(BgDark)) {
+        // Bezpečná zóna TV: ~5 % okraj (48 dp vodorovne, 27 dp zvisle), niektoré TV kraje orežú.
+        Row(Modifier.fillMaxSize().background(BgDark).padding(horizontal = 48.dp, vertical = 27.dp)) {
             // ------------------------------------------------ SIDEBAR (UI1, UI9)
             Column(
-                Modifier.width(220.dp).fillMaxHeight().background(BgSidebar).padding(16.dp)
+                Modifier.width(230.dp).fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(BgSidebar).padding(16.dp)
             ) {
-                Text("Videohovor", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("Videohovor", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(20.dp))
                 SidebarItem("Volať Rodičia", screen == Screen.CALL) { screen = Screen.CALL }
                 SidebarItem("Test kamery", screen == Screen.CAMERA, Modifier.focusRequester(firstFocus)) {
@@ -135,10 +136,10 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
                 SidebarItem("Info o zariadení", screen == Screen.INFO) { screen = Screen.INFO }
                 SidebarItem("Diagnostika", screen == Screen.LOG) { screen = Screen.LOG }
                 Spacer(Modifier.weight(1f))
-                Text("verzia ${BuildConfig.VERSION_NAME}", color = Color.Gray, fontSize = 13.sp)
+                Text("verzia ${BuildConfig.VERSION_NAME}", color = Color.Gray, fontSize = 16.sp)
             }
             // ------------------------------------------------ STRED
-            Box(Modifier.weight(1f).fillMaxHeight().padding(24.dp)) {
+            Box(Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp)) {
                 when (screen) {
                     Screen.CALL -> CallPlaceholder()
                     Screen.CAMERA -> CameraTestScreen(camera, mic, granted, onRequestPermissions)
@@ -169,7 +170,7 @@ fun SidebarItem(text: String, selected: Boolean, modifier: Modifier = Modifier, 
             .clickable(interactionSource = interaction, indication = null) { onClick() }
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        Text(text, color = if (focused) Color.Black else Color.White, fontSize = 17.sp,
+        Text(text, color = if (focused) Color.Black else Color.White, fontSize = 20.sp,
             fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Normal)
     }
 }
@@ -191,18 +192,18 @@ fun TvButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
             !enabled -> Color.Gray
             focused -> Color.Black
             else -> Color.White
-        }, fontSize = 15.sp)
+        }, fontSize = 18.sp)
     }
 }
 
 @Composable
 fun CallPlaceholder() {
     Column {
-        Text("Volať Rodičia", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("Volať Rodičia", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text(
             "Volanie príde v ďalšom kroku prototypu.\nTeraz overujeme kameru, mikrofón, zvuk a výkon Shieldu (Test kamery).",
-            color = Color.LightGray, fontSize = 17.sp,
+            color = Color.LightGray, fontSize = 20.sp,
         )
     }
 }
@@ -216,7 +217,7 @@ fun CameraTestScreen(
 ) {
     if (!granted) {
         Column {
-            Text("Chýba povolenie pre kameru a mikrofón.", color = Warn, fontSize = 18.sp)
+            Text("Chýba povolenie pre kameru a mikrofón.", color = Warn, fontSize = 20.sp)
             Spacer(Modifier.height(12.dp))
             Box(Modifier.width(260.dp)) { TvButton("Povoliť", onClick = onRequestPermissions) }
         }
@@ -270,7 +271,7 @@ fun CameraTestScreen(
                 if (cs.state != UvcCameraController.State.STREAMING) {
                     Text(
                         cs.message.ifEmpty { stateText(cs.state) },
-                        color = Color.White, fontSize = 18.sp,
+                        color = Color.White, fontSize = 20.sp,
                         modifier = Modifier.align(Alignment.Center).background(Color(0xAA000000)).padding(12.dp),
                     )
                 }
@@ -281,8 +282,8 @@ fun CameraTestScreen(
         }
 
         // ---------------------------------------------- stav + tlačidlá
-        Column(Modifier.width(250.dp)) {
-            Text("Kamera", color = Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Column(Modifier.width(270.dp)) {
+            Text("Kamera", color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Stat("Stav", stateText(cs.state), when (cs.state) {
                 UvcCameraController.State.STREAMING -> Ok
                 UvcCameraController.State.ERROR -> Bad
@@ -304,7 +305,7 @@ fun CameraTestScreen(
             }
             if (stressText.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                Text(stressText, color = Color.LightGray, fontSize = 13.sp)
+                Text(stressText, color = Color.LightGray, fontSize = 16.sp)
             }
         }
     }
@@ -325,22 +326,22 @@ fun MicBar(ms: MicStatus) {
         else -> Color.Gray
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("🎤", fontSize = 18.sp)
+        Text("🎤", fontSize = 20.sp)
         Spacer(Modifier.width(8.dp))
         Box(Modifier.weight(1f).height(16.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A3A50))) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(color))
         }
         Spacer(Modifier.width(10.dp))
-        Text("$label  (%.0f dB)".format(ms.levelDb), color = color, fontSize = 15.sp)
+        Text("$label  (%.0f dB)".format(ms.levelDb), color = color, fontSize = 18.sp)
     }
-    Text("Mikrofón: ${ms.device}", color = Color.Gray, fontSize = 12.sp)
+    Text("Mikrofón: ${ms.device}", color = Color.Gray, fontSize = 15.sp)
 }
 
 @Composable
 fun Stat(name: String, value: String, color: Color = Color.White) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Text(name, color = Color.Gray, fontSize = 14.sp, modifier = Modifier.width(100.dp))
-        Text(value, color = color, fontSize = 14.sp)
+        Text(name, color = Color.Gray, fontSize = 17.sp, modifier = Modifier.width(125.dp))
+        Text(value, color = color, fontSize = 17.sp)
     }
 }
 
@@ -370,7 +371,7 @@ fun LogScreen() {
 @Composable
 fun TextLines(title: String, lines: List<String>) {
     Column {
-        Text(title, color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         LazyColumn {
             items(lines) { line ->
@@ -379,7 +380,7 @@ fun TextLines(title: String, lines: List<String>) {
                 Text(
                     line,
                     color = Color.White,
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier
                         .fillMaxWidth()
