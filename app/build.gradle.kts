@@ -12,8 +12,8 @@ android {
         applicationId = "sk.videohovor.tv"
         minSdk = 26
         targetSdk = 34
-        versionCode = 21
-        versionName = "0.4.0"
+        versionCode = 22
+        versionName = "0.5.0"
         ndk {
             // Zatiaľ len arm64 (Shield). Vlastné AEC3 je predzostavené len pre arm64 (scripts/build-aec3.sh).
             abiFilters += listOf("arm64-v8a")
@@ -64,6 +64,9 @@ dependencies {
 
     // UVC kamera priamo cez USB (libuvc) — Apache-2.0
     implementation("com.herohan:UVCAndroid:1.0.13")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 
     // WebRTC (BSD) — prebuilt od GetStream, Apache-2.0
     implementation("io.getstream:stream-webrtc-android:1.3.10")

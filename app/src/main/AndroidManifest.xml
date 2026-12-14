@@ -39,5 +39,14 @@
              s mikrofónom nedovolí „Použiť predvolene“ (chybne hlási chýbajúce povolenie na
              nahrávanie), takže filter by len spôsobil otázku po každom štarte Shieldu.
              Povolenie USB si appka vypýta pri prvom otvorení kamery (raz po každom reštarte). -->
+        <!-- Nahratie konfigurácie (kontakty) cez ADB. DUMP má ADB shell, bežné appky nie. -->
+        <receiver
+            android:name=".config.ConfigReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="sk.videohovor.tv.SET_CONFIG" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
