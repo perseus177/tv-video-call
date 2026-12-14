@@ -103,7 +103,10 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         val f = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, false))
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
+            // Dekodér BEZ zdieľaného EGL kontextu = výstup do pamäte (ByteBuffer), nie do textúry.
+            // S textúrou dával OMX.Nvidia.h264.decode občas úplne čierne snímky (jas Y=16) → blikanie
+            // (zmerané FrameProbe 2026-12-14: kamera stabilná, prijaté snímky s čiernymi zábleskami).
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(null))
             .createPeerConnectionFactory()
         factory = f
 
