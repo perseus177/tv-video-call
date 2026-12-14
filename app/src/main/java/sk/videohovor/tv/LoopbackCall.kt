@@ -1,12 +1,19 @@
 package sk.videohovor.tv
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
+import org.webrtc.audio.JavaAudioDeviceModule
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
@@ -45,6 +52,15 @@ data class CallStats(
     val qualityLimit: String = "-",
     val cpuPercent: Double = 0.0,
     val framesDropped: Long = 0,
+    // zvuk
+    val audioOn: Boolean = true,
+    val audioCodec: String = "-",
+    val audioKbps: Long = 0,
+    val micLevel: Double = 0.0,
+    val playLevel: Double = 0.0,
+    val audioJbMs: Double = 0.0,
+    val erl: Double = 0.0,
+    val erle: Double = 0.0,
 ) {
     /** Odhad oneskorenia spracovania (bez kamery a displeja): kódovanie + jitter buffer + dekódovanie. */
     val pipelineMs: Double get() = encodeMs + jitterMs + decodeMs
@@ -74,6 +90,14 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
     private var localRenderer: TextureViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
     private var running = false
+    private var adm: JavaAudioDeviceModule? = null
+    private var audioSource: AudioSource? = null
+    private var audioTrack: AudioTrack? = null
+    private var remoteAudio: AudioTrack? = null
+    private var lastAudioBytes = 0L
+    private var lastAudioTs = 0.0
+    private var lastAjb = 0.0
+    private var lastAjbCount = 0L
     private val recvProbe = FrameProbe("RECEIVE")
 
     // pre výpočet rozdielov medzi meraniami
@@ -100,8 +124,29 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
             PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                 .createInitializationOptions()
         )
+        // Zvuk: mikrofón kamery (USB) → AEC/NS/AGC v softvéri (APM) → Opus; prehrávanie cez HDMI (Denon).
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val usbMic = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+        val audioModule = JavaAudioDeviceModule.builder(context.applicationContext)
+            .setUseHardwareAcousticEchoCanceler(false)
+            .setUseHardwareNoiseSuppressor(false)
+            .setAudioSource(MediaRecorder.AudioSource.MIC)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .createAudioDeviceModule()
+        if (usbMic != null) audioModule.setPreferredInputDevice(usbMic)
+        adm = audioModule
+        DiagLog.i("AUDIO", "adm_created", mapOf("usbMic" to usbMic?.productName?.toString(), "aec" to "software(APM)"))
+
         val f = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())
+            .setAudioDeviceModule(audioModule)
             // Enkodér BEZ EGL kontextu = vstup z pamäte (I420), nie z textúry. S textúrou dával
             // OMX.Nvidia.h264.encoder občas úplne čierne snímky (FrameProbe: kamera čistá, prijaté
             // snímky s Y=15 aj pri dekodéri do pamäte) → blikanie.
@@ -145,6 +190,15 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         preferH264(f, transceiver)
         tuneSender(transceiver)
 
+        // --- zvuk (potlačenie ozveny, šumu a automatické zosilnenie sú v WebRTC predvolene zapnuté)
+        val aSrc = f.createAudioSource(MediaConstraints())
+        audioSource = aSrc
+        val aTrack = f.createAudioTrack("audio0", aSrc)
+        audioTrack = aTrack
+        send.addTransceiver(
+            aTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("s0"))
+        )
+
         // --- výmena SDP priamo v pamäti
         send.createOffer(onCreate("offer") { offer ->
             send.setLocalDescription(onSet("send.setLocal") {}, offer)
@@ -161,6 +215,14 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         main.postDelayed(statsTick, 2000)
     }
 
+    /** Zapnúť/vypnúť prehrávanie vlastného hlasu v zrkadle. */
+    fun toggleAudio() {
+        val on = !_stats.value.audioOn
+        remoteAudio?.setEnabled(on)
+        _stats.value = _stats.value.copy(audioOn = on)
+        DiagLog.i("AUDIO", "loopback_audio", mapOf("on" to on))
+    }
+
     fun stop() {
         if (!running) return
         running = false
@@ -172,7 +234,9 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         runCatching { capturer?.dispose() }
         runCatching { source?.dispose() }
         runCatching { sth?.dispose() }
+        runCatching { audioSource?.dispose() }
         runCatching { factory?.dispose() }
+        runCatching { adm?.release() }
         runCatching { localRenderer?.release() }
         runCatching { remoteRenderer?.release() }
         runCatching { eglBase.release() }
@@ -234,6 +298,11 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         override fun onRenegotiationNeeded() = Unit
         override fun onTrack(transceiver: RtpTransceiver) {
             val remoteTrack = transceiver.receiver.track()
+            if (name == "recv" && remoteTrack is AudioTrack) {
+                remoteAudio = remoteTrack
+                remoteTrack.setEnabled(_stats.value.audioOn)
+                DiagLog.i("CALL", "remote_audio_track")
+            }
             if (name == "recv" && remoteTrack is VideoTrack) {
                 DiagLog.i("CALL", "remote_track")
                 remoteRenderer?.let { remoteTrack.addSink(it) }
@@ -320,6 +389,27 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
                 framesDropped = inn.long("framesDropped"),
             )
         }
+        // --- zvuk
+        val aOut = sendReport.statsMap.values.firstOrNull { it.type == "outbound-rtp" && it.str("kind") == "audio" }
+        val aSrc = sendReport.statsMap.values.firstOrNull { it.type == "media-source" && it.str("kind") == "audio" }
+        val aIn = recvReport.statsMap.values.firstOrNull { it.type == "inbound-rtp" && it.str("kind") == "audio" }
+        if (aOut != null) {
+            val b = aOut.long("bytesSent")
+            val ts = aOut.timestampUs / 1000.0
+            val kbps = if (lastAudioTs > 0 && ts > lastAudioTs) ((b - lastAudioBytes) * 8 / (ts - lastAudioTs)).toLong() else 0
+            lastAudioBytes = b; lastAudioTs = ts
+            s = s.copy(audioKbps = kbps, audioCodec = aOut.str("codecId")?.let { sendReport.statsMap[it]?.str("mimeType") } ?: "-")
+        }
+        if (aSrc != null) {
+            s = s.copy(micLevel = aSrc.double("audioLevel"), erl = aSrc.double("echoReturnLoss"), erle = aSrc.double("echoReturnLossEnhancement"))
+        }
+        if (aIn != null) {
+            val jb = aIn.double("jitterBufferDelay")
+            val cnt = aIn.long("jitterBufferEmittedCount")
+            val ms = if (cnt > lastAjbCount) (jb - lastAjb) * 1000 / (cnt - lastAjbCount) else s.audioJbMs
+            lastAjb = jb; lastAjbCount = cnt
+            s = s.copy(playLevel = aIn.double("audioLevel"), audioJbMs = ms)
+        }
         s = s.copy(cpuPercent = cpuPercent())
         _stats.value = s
         DiagLog.i("MEDIA", "call_stats", mapOf(
@@ -329,6 +419,11 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
             "encMs" to "%.1f".format(s.encodeMs), "decMs" to "%.1f".format(s.decodeMs),
             "jbMs" to "%.1f".format(s.jitterMs), "pipelineMs" to "%.0f".format(s.pipelineMs),
             "limit" to s.qualityLimit, "cpu" to "%.0f".format(s.cpuPercent), "dropped" to s.framesDropped,
+        ))
+        DiagLog.i("AUDIO", "audio_stats", mapOf(
+            "on" to s.audioOn, "codec" to s.audioCodec, "kbps" to s.audioKbps,
+            "mic" to "%.3f".format(s.micLevel), "play" to "%.3f".format(s.playLevel),
+            "jbMs" to "%.0f".format(s.audioJbMs), "erl" to "%.1f".format(s.erl), "erle" to "%.1f".format(s.erle),
         ))
     }
 

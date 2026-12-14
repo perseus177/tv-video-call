@@ -560,11 +560,18 @@ fun LoopbackScreen(camera: UvcCameraController, onExit: () -> Unit) {
             Text("Dekodér ${stats.decoder}", color = Color.White, fontSize = 15.sp)
             Text("Kódovanie %.0f ms · buffer %.0f ms · dekódovanie %.0f ms ⇒ ~%.0f ms".format(
                 stats.encodeMs, stats.jitterMs, stats.decodeMs, stats.pipelineMs), color = Color.White, fontSize = 15.sp)
+            Text("Zvuk ${stats.audioCodec.removePrefix("audio/")} %d kb/s · mikrofón %.2f · prehrávanie %.2f · buffer %.0f ms · ozvena ERL %.0f dB / ERLE %.0f dB".format(
+                stats.audioKbps, stats.micLevel, stats.playLevel, stats.audioJbMs, stats.erl, stats.erle), color = Color.White, fontSize = 15.sp)
             Text("CPU appky %.0f %% jadra · obmedzenie: %s · zahodené snímky %d · kamera %.0f fps".format(
                 stats.cpuPercent, stats.qualityLimit, stats.framesDropped, cs.fps), color = Color.LightGray, fontSize = 15.sp)
         }
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp).width(220.dp)) {
-            TvButton("■ Ukončiť", modifier = Modifier.focusRequester(exitFocus), onClick = onExit)
+        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Box(Modifier.width(220.dp)) {
+                TvButton("■ Ukončiť", modifier = Modifier.focusRequester(exitFocus), onClick = onExit)
+            }
+            Box(Modifier.width(260.dp)) {
+                TvButton(if (stats.audioOn) "🔊 Zvuk v zrkadle: zap." else "🔇 Zvuk v zrkadle: vyp.") { call.toggleAudio() }
+            }
         }
     }
 }
