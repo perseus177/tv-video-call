@@ -10,6 +10,10 @@
 #include <jni.h>
 #include <android/log.h>
 #include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <string>
 #include <cmath>
 #include <mutex>
 #include <vector>
@@ -22,7 +26,59 @@
 
 namespace {
 
+// Diagnostická nahrávka jedného zvukového toku (len na výslovný pokyn v zrkadlovom teste).
+struct Rec {
+    std::vector<int16_t> pcm;
+    std::vector<int64_t> timesMs;  // čas príchodu každého 10 ms rámca (odhalí výpadky)
+    size_t capacity = 0;
+    int rate = 0;
+    int skipped = 0;
+};
+
+int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// data = FloatS16 (±32768)
+void recAppend(Rec& r, const float* data, int frames, int seconds) {
+    if (r.rate == 0) {
+        r.rate = frames * 100;
+        r.capacity = static_cast<size_t>(r.rate) * seconds;
+        r.pcm.reserve(r.capacity);
+    }
+    if (frames * 100 != r.rate || r.pcm.size() + frames > r.capacity) {
+        r.skipped++;
+        return;
+    }
+    r.timesMs.push_back(nowMs());
+    for (int i = 0; i < frames; ++i) {
+        float v = data[i];
+        r.pcm.push_back(static_cast<int16_t>(v > 32767.f ? 32767.f : (v < -32768.f ? -32768.f : v)));
+    }
+}
+
+bool writeWav(const std::string& path, const Rec& r) {
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const uint32_t dataBytes = static_cast<uint32_t>(r.pcm.size() * 2);
+    const uint32_t rate = static_cast<uint32_t>(r.rate > 0 ? r.rate : 48000);
+    const uint32_t byteRate = rate * 2, riff = 36 + dataBytes, fmtLen = 16;
+    const uint16_t pcmFmt = 1, ch = 1, align = 2, bits = 16;
+    fwrite("RIFF", 1, 4, f); fwrite(&riff, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f);
+    fwrite(&fmtLen, 4, 1, f); fwrite(&pcmFmt, 2, 1, f); fwrite(&ch, 2, 1, f);
+    fwrite(&rate, 4, 1, f); fwrite(&byteRate, 4, 1, f); fwrite(&align, 2, 1, f); fwrite(&bits, 2, 1, f);
+    fwrite("data", 1, 4, f); fwrite(&dataBytes, 4, 1, f);
+    if (!r.pcm.empty()) fwrite(r.pcm.data(), 2, r.pcm.size(), f);
+    fclose(f);
+    return true;
+}
+
 struct Aec {
+    std::mutex recMu;
+    std::atomic<bool> recording{false};
+    int recSeconds = 0;
+    Rec rec[3];  // 0 = do reproduktorov (render), 1 = mikrofón pred spracovaním, 2 = mikrofón po spracovaní
     webrtc::AudioProcessing* apm = nullptr;
     std::atomic<bool> enabled{true};
     std::atomic<long> renderFrames{0};
@@ -97,6 +153,10 @@ Java_sk_videohovor_tv_NativeAec_nativeRender(JNIEnv* env, jclass, jlong h, jobje
     if (!a || frames <= 0) return;
     auto* data = static_cast<float*>(env->GetDirectBufferAddress(buf));
     if (!data) return;
+    if (a->recording.load()) {
+        std::lock_guard<std::mutex> rl(a->recMu);
+        if (a->recording.load()) recAppend(a->rec[0], data, frames, a->recSeconds);
+    }
     std::lock_guard<std::mutex> lock(a->renderMu);
     a->renderTmp.resize(frames);
     for (int i = 0; i < frames; ++i) a->renderTmp[i] = data[i] / kScale;
@@ -113,9 +173,20 @@ Java_sk_videohovor_tv_NativeAec_nativeCapture(JNIEnv* env, jclass, jlong h, jobj
     Aec* a = toAec(h);
     if (!a || frames <= 0) return;
     a->captureFrames++;
-    if (!a->enabled) return;
     auto* data = static_cast<float*>(env->GetDirectBufferAddress(buf));
     if (!data) return;
+    const bool rec = a->recording.load();
+    if (rec) {
+        std::lock_guard<std::mutex> rl(a->recMu);
+        if (a->recording.load()) recAppend(a->rec[1], data, frames, a->recSeconds);
+    }
+    if (!a->enabled) {
+        if (rec) {
+            std::lock_guard<std::mutex> rl(a->recMu);
+            if (a->recording.load()) recAppend(a->rec[2], data, frames, a->recSeconds);
+        }
+        return;
+    }
     for (int i = 0; i < frames; ++i) data[i] /= kScale;
     float* ch[1] = {data};
     webrtc::StreamConfig sc(frames * 100, 1);
@@ -126,6 +197,54 @@ Java_sk_videohovor_tv_NativeAec_nativeCapture(JNIEnv* env, jclass, jlong h, jobj
         float v = data[i] * kScale;
         data[i] = v > 32767.f ? 32767.f : (v < -32768.f ? -32768.f : v);
     }
+    if (rec) {
+        std::lock_guard<std::mutex> rl(a->recMu);
+        if (a->recording.load()) recAppend(a->rec[2], data, frames, a->recSeconds);
+    }
+}
+
+// Diagnostika: začne nahrávať [seconds] sekúnd všetkých troch tokov do pamäte.
+JNIEXPORT void JNICALL
+Java_sk_videohovor_tv_NativeAec_nativeRecStart(JNIEnv*, jclass, jlong h, jint seconds) {
+    Aec* a = toAec(h);
+    if (!a) return;
+    std::lock_guard<std::mutex> rl(a->recMu);
+    for (auto& r : a->rec) r = Rec();
+    a->recSeconds = seconds;
+    a->recording = true;
+}
+
+// Diagnostika: ukončí nahrávanie a zapíše <dir>/<tag>_render.wav, _mic_in.wav, _mic_out.wav, _times.csv.
+JNIEXPORT jstring JNICALL
+Java_sk_videohovor_tv_NativeAec_nativeRecSave(JNIEnv* env, jclass, jlong h, jstring jdir, jstring jtag) {
+    Aec* a = toAec(h);
+    if (!a) return env->NewStringUTF("no handle");
+    const char* cdir = env->GetStringUTFChars(jdir, nullptr);
+    const char* ctag = env->GetStringUTFChars(jtag, nullptr);
+    const std::string base = std::string(cdir) + "/" + ctag;
+    env->ReleaseStringUTFChars(jdir, cdir);
+    env->ReleaseStringUTFChars(jtag, ctag);
+
+    std::lock_guard<std::mutex> rl(a->recMu);
+    a->recording = false;
+    static const char* names[3] = {"render", "mic_in", "mic_out"};
+    std::string summary;
+    bool ok = true;
+    FILE* tf = fopen((base + "_times.csv").c_str(), "w");
+    for (int i = 0; i < 3; ++i) {
+        const Rec& r = a->rec[i];
+        ok = writeWav(base + "_" + names[i] + ".wav", r) && ok;
+        if (tf) for (size_t k = 0; k < r.timesMs.size(); ++k)
+            fprintf(tf, "%s,%zu,%lld\n", names[i], k, static_cast<long long>(r.timesMs[k]));
+        char line[96];
+        snprintf(line, sizeof(line), "%s %.1fs@%d skip=%d; ", names[i],
+                 r.rate > 0 ? static_cast<double>(r.pcm.size()) / r.rate : 0.0, r.rate, r.skipped);
+        summary += line;
+    }
+    if (tf) fclose(tf);
+    for (auto& r : a->rec) r = Rec();
+    if (!ok) summary += "CHYBA zápisu";
+    return env->NewStringUTF(summary.c_str());
 }
 
 // [ERL dB, ERLE dB, oneskorenie ms, render rámce, capture rámce, posledná chyba]; NaN = nedostupné

@@ -48,6 +48,15 @@ class NativeAec(initialProfile: Int = DEFAULT_PROFILE) {
         if (handle != 0L) nativeSetProfile(handle, p)
     }
 
+    /** Diagnostika (len zrkadlový test, na výslovný pokyn): nahrá [seconds] s troch zvukových tokov do pamäte. */
+    fun startRecording(seconds: Int) {
+        if (handle != 0L) nativeRecStart(handle, seconds)
+    }
+
+    /** Zapíše nahrávku do [dir] ako <tag>_render.wav, _mic_in.wav, _mic_out.wav, _times.csv; vráti zhrnutie. */
+    fun saveRecording(dir: String, tag: String): String =
+        if (handle != 0L) nativeRecSave(handle, dir, tag) else "hovor už skončil"
+
     fun setEnabled(on: Boolean) {
         if (handle != 0L) nativeSetEnabled(handle, on)
     }
@@ -74,6 +83,8 @@ class NativeAec(initialProfile: Int = DEFAULT_PROFILE) {
         val PROFILE_NAMES = listOf("A: šum silno + zosilnenie", "B: šum mierne", "C: len ozvena")
         @JvmStatic private external fun nativeCreate(profile: Int): Long
         @JvmStatic private external fun nativeSetProfile(h: Long, profile: Int)
+        @JvmStatic private external fun nativeRecStart(h: Long, seconds: Int)
+        @JvmStatic private external fun nativeRecSave(h: Long, dir: String, tag: String): String
         @JvmStatic private external fun nativeDestroy(h: Long)
         @JvmStatic private external fun nativeSetEnabled(h: Long, on: Boolean)
         @JvmStatic private external fun nativeRender(h: Long, buf: ByteBuffer, frames: Int)

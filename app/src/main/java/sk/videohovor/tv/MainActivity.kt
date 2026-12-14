@@ -659,18 +659,36 @@ fun LoopbackScreen(camera: UvcCameraController, onExit: () -> Unit) {
             Text("CPU appky %.0f %% jadra · obmedzenie: %s · zahodené snímky %d · kamera %.0f fps".format(
                 stats.cpuPercent, stats.qualityLimit, stats.framesDropped, cs.fps), color = Color.LightGray, fontSize = 15.sp)
         }
-        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Box(Modifier.width(220.dp)) {
-                TvButton("■ Ukončiť", modifier = Modifier.focusRequester(exitFocus), onClick = onExit)
+        // Dva riadky tlačidiel (obrazovka má na šírku len 960 dp)
+        Column(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (stats.recording || stats.lastRecording.isNotEmpty()) {
+                Text(
+                    if (stats.recording) "⏺ Nahrávam zvuk…" else "Nahrané: ${stats.lastRecording}",
+                    color = if (stats.recording) Bad else Color.LightGray, fontSize = 15.sp,
+                    modifier = Modifier.background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 2.dp),
+                )
             }
-            Box(Modifier.width(260.dp)) {
-                TvButton(if (stats.audioOn) "🔊 Zvuk v zrkadle: zap." else "🔇 Zvuk v zrkadle: vyp.") { call.toggleAudio() }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Box(Modifier.width(250.dp)) {
+                    TvButton(if (stats.aecOn) "Potlač. ozveny: zap." else "Potlač. ozveny: VYP.") { call.toggleAec() }
+                }
+                Box(Modifier.width(310.dp)) {
+                    TvButton("Zvuk ${NativeAec.PROFILE_NAMES[stats.audioProfile]}") { call.cycleAudioProfile() }
+                }
+                Box(Modifier.width(250.dp)) {
+                    TvButton("⏺ Nahrať 12 s (test)", enabled = !stats.recording) { call.recordDiagnostics(12, "tlacidlo") }
+                }
             }
-            Box(Modifier.width(240.dp)) {
-                TvButton(if (stats.aecOn) "Potlač. ozveny: zap." else "Potlač. ozveny: VYP.") { call.toggleAec() }
-            }
-            Box(Modifier.width(300.dp)) {
-                TvButton("Zvuk ${NativeAec.PROFILE_NAMES[stats.audioProfile]}") { call.cycleAudioProfile() }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Box(Modifier.width(220.dp)) {
+                    TvButton("■ Ukončiť", modifier = Modifier.focusRequester(exitFocus), onClick = onExit)
+                }
+                Box(Modifier.width(280.dp)) {
+                    TvButton(if (stats.audioOn) "🔊 Zvuk v zrkadle: zap." else "🔇 Zvuk v zrkadle: vyp.") { call.toggleAudio() }
+                }
             }
         }
     }

@@ -62,6 +62,8 @@ data class CallStats(
     val erle: Double = 0.0,
     val aecOn: Boolean = true,
     val audioProfile: Int = NativeAec.DEFAULT_PROFILE,
+    val recording: Boolean = false,
+    val lastRecording: String = "",
     val aecDelayMs: Double = 0.0,
     val aecRender: Long = 0,
     val aecCapture: Long = 0,
@@ -78,6 +80,12 @@ data class CallStats(
  * Zvuk zámerne nie (ozvena = spike S3).
  */
 class LoopbackCall(private val context: Context, private val camera: UvcCameraController) {
+
+    companion object {
+        /** Práve bežiaci zrkadlový hovor (pre diagnostické nahrávanie spustené cez ADB). */
+        @Volatile var active: LoopbackCall? = null
+    }
+
 
     val eglBase: EglBase = EglBase.create()
 
@@ -122,6 +130,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         running = true
         localRenderer = local
         remoteRenderer = remote
+        active = this
         DiagLog.callId = "loopback-" + System.currentTimeMillis()
         DiagLog.i("CALL", "loopback_start")
 
@@ -238,6 +247,26 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         DiagLog.i("AUDIO", "loopback_audio", mapOf("on" to on))
     }
 
+    /**
+     * Diagnostická nahrávka zvuku ([seconds] s): do reproduktorov / mikrofón pred / mikrofón po spracovaní.
+     * Len v tomto teste a len na výslovný pokyn (tlačidlo alebo ADB); súbory v files/rec sa po analýze mažú.
+     */
+    fun recordDiagnostics(seconds: Int, tag: String): String {
+        val a = aec ?: return "zrkadlový hovor nebeží"
+        if (_stats.value.recording) return "už sa nahráva"
+        val safeTag = tag.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.ifEmpty { "rec" }
+        val dir = File(context.filesDir, "rec").apply { mkdirs() }
+        a.startRecording(seconds)
+        _stats.value = _stats.value.copy(recording = true)
+        DiagLog.i("AUDIO", "rec_start", mapOf("seconds" to seconds, "tag" to safeTag, "profile" to _stats.value.audioProfile))
+        main.postDelayed({
+            val res = aec?.saveRecording(dir.absolutePath, safeTag) ?: "hovor skončil pred uložením"
+            _stats.value = _stats.value.copy(recording = false, lastRecording = "$safeTag: $res")
+            DiagLog.i("AUDIO", "rec_saved", mapOf("tag" to safeTag, "result" to res))
+        }, seconds * 1000L + 300)
+        return "OK: nahrávam $seconds s ako $safeTag"
+    }
+
     /** Testovací prepínač zvukového profilu (A → B → C → A). */
     fun cycleAudioProfile() {
         val p = (_stats.value.audioProfile + 1) % 3
@@ -257,6 +286,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
     fun stop() {
         if (!running) return
         running = false
+        if (active === this) active = null
         main.removeCallbacks(statsTick)
         runCatching { capturer?.stopCapture() }
         runCatching { track?.removeSink(localRenderer) }

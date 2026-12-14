@@ -48,5 +48,14 @@
                 <action android:name="sk.videohovor.tv.SET_CONFIG" />
             </intent-filter>
         </receiver>
+        <!-- Diagnostické nahrávanie zvuku v zrkadlovom teste, spúšťané cez ADB (DUMP = len ADB shell). -->
+        <receiver
+            android:name=".DebugReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="sk.videohovor.tv.DEBUG_RECORD" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
