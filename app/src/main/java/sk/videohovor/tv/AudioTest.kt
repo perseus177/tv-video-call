@@ -3,12 +3,15 @@ package sk.videohovor.tv
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.PI
@@ -27,7 +30,11 @@ data class MicStatus(
 )
 
 /**
- * Indikátor mikrofónu pre Test kamery (UI3). Číta z USB mikrofónu (C920), ak je k dispozícii.
+ * Indikátor mikrofónu pre Test kamery (UI3). Číta LEN z USB mikrofónu (C920).
+ *
+ * Po štarte Shieldu Android ukáže USB mikrofón appke až po udelení povolenia USB (OK pri
+ * prvom otvorení kamery). Preto meter na mikrofón kamery čaká a prepne sa naň hneď, ako sa
+ * objaví (AudioDeviceCallback). „Vstavaný mikrofón“ Shieldu (mikrofón v ovládači) nepoužíva.
  * "Prijíma zvuk" = úroveň nad prahom; "žiadne dáta" = AudioRecord nevracia vzorky (porucha).
  */
 class MicMeter(private val context: Context) {
@@ -35,29 +42,71 @@ class MicMeter(private val context: Context) {
     val status: StateFlow<MicStatus> = _status
 
     @Volatile private var running = false
+    @Volatile private var reopen = false
+    /** Id zariadenia, z ktorého sa práve nahráva (aby úvodné ohlásenie zariadení nevyvolalo zbytočné znovuotvorenie). */
+    @Volatile private var currentMicId = -1
     private var thread: Thread? = null
+    private val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    @SuppressLint("MissingPermission")
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+            val usb = added.firstOrNull { it.isSource && isUsb(it) } ?: return
+            if (usb.id == currentMicId) return // už z neho nahrávame (callback ohlási aj existujúce zariadenia)
+            DiagLog.i("AUDIO", "usb_mic_added", mapOf("name" to usb.productName?.toString()))
+            reopen = true
+        }
+
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            if (removed.any { it.isSource && isUsb(it) }) {
+                DiagLog.w("AUDIO", "usb_mic_removed")
+                reopen = true
+            }
+        }
+    }
+
     fun start() {
         if (running) return
         running = true
+        am.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
         thread = Thread({ loop() }, "mic-meter").also { it.start() }
     }
 
     fun stop() {
+        if (!running) return
         running = false
+        am.unregisterAudioDeviceCallback(deviceCallback)
         thread?.join(1000)
         thread = null
         _status.value = _status.value.copy(running = false)
     }
 
-    @SuppressLint("MissingPermission")
+    private fun isUsb(d: AudioDeviceInfo) =
+        d.type == AudioDeviceInfo.TYPE_USB_DEVICE || d.type == AudioDeviceInfo.TYPE_USB_HEADSET
+
     private fun loop() {
-        val rate = 48000
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val usbMic = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
-            it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        var waitingLogged = false
+        while (running) {
+            reopen = false
+            val usbMic = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { isUsb(it) }
+            if (usbMic == null) {
+                if (!waitingLogged) {
+                    DiagLog.i("AUDIO", "mic_waiting_for_usb")
+                    waitingLogged = true
+                }
+                _status.value = MicStatus(message = "Čakám na mikrofón kamery…")
+                Thread.sleep(300)
+                continue
+            }
+            waitingLogged = false
+            record(usbMic)
         }
+        DiagLog.i("AUDIO", "mic_stop")
+    }
+
+    /** Číta z daného mikrofónu, kým appka beží a nie je požiadavka na znovuotvorenie. */
+    @SuppressLint("MissingPermission")
+    private fun record(mic: AudioDeviceInfo) {
+        val rate = 48000
         val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val record = try {
             AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO,
@@ -65,40 +114,50 @@ class MicMeter(private val context: Context) {
         } catch (t: Throwable) {
             DiagLog.e("AUDIO", "mic_create_failed", error = t)
             _status.value = MicStatus(message = "Mikrofón sa nedá otvoriť: $t")
-            running = false
+            Thread.sleep(1000)
             return
         }
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             DiagLog.e("AUDIO", "mic_not_initialized")
             _status.value = MicStatus(message = "Mikrofón sa nepodarilo inicializovať")
             record.release()
-            running = false
+            Thread.sleep(1000)
             return
         }
-        if (usbMic != null) record.setPreferredDevice(usbMic)
+        record.setPreferredDevice(mic)
         record.startRecording()
         val routed = record.routedDevice
         val devName = routed?.let { "${DeviceInfo.typeName(it.type)} ${it.productName}" } ?: "?"
         DiagLog.i("AUDIO", "mic_start", mapOf(
-            "preferred" to usbMic?.productName?.toString(),
+            "preferred" to mic.productName?.toString(),
             "routed" to devName,
             "rate" to rate,
         ))
+        if (routed == null || !isUsb(routed)) {
+            // Systém nahrávanie z USB ešte nepustil (napr. chýba povolenie USB) — skúsime znova.
+            DiagLog.w("AUDIO", "mic_not_routed_to_usb", mapOf("routed" to devName))
+            _status.value = MicStatus(message = "Čakám na mikrofón kamery…")
+            runCatching { record.stop() }
+            record.release()
+            Thread.sleep(1000)
+            return
+        }
         _status.value = MicStatus(running = true, device = devName)
+        currentMicId = mic.id
 
         val buf = ShortArray(rate / 10) // 100 ms
         var lastDataAt = System.currentTimeMillis()
         var lastLogAt = 0L
         var reportedNoData = false
-        while (running) {
+        while (running && !reopen) {
             val n = record.read(buf, 0, buf.size)
             val now = System.currentTimeMillis()
             if (n > 0) {
                 var sum = 0.0
                 var nonZero = false
                 for (i in 0 until n) {
-                    val s = buf[i].toDouble()
-                    sum += s * s
+                    val v = buf[i].toDouble()
+                    sum += v * v
                     if (buf[i].toInt() != 0) nonZero = true
                 }
                 if (nonZero) lastDataAt = now
@@ -106,7 +165,7 @@ class MicMeter(private val context: Context) {
                 val db = if (rms > 0) (20 * log10(rms)).toFloat() else -100f
                 val receiving = now - lastDataAt < 2000
                 if (!receiving && !reportedNoData) {
-                    DiagLog.w("AUDIO", "mic_no_data", mapOf("forMs" to (now - lastDataAt)))
+                    DiagLog.w("AUDIO", "mic_no_data", mapOf("forMs" to (now - lastDataAt), "device" to devName))
                     reportedNoData = true
                 }
                 if (receiving) reportedNoData = false
@@ -121,9 +180,10 @@ class MicMeter(private val context: Context) {
                 Thread.sleep(100)
             }
         }
+        currentMicId = -1
         runCatching { record.stop() }
         record.release()
-        DiagLog.i("AUDIO", "mic_stop")
+        if (reopen) DiagLog.i("AUDIO", "mic_reopen")
     }
 }
 
