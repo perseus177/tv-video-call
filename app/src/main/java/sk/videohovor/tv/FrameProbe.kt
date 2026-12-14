@@ -26,7 +26,7 @@ class FrameProbe(private val area: String = "PROBE") {
             val luma = meanLuma(frame)
             if (luma >= 0) {
                 lumas += luma
-                if (luma < 8) black++
+                if (luma <= 20) black++ // Y=16 = čierna (obmedzený rozsah)
                 if (lastLuma >= 0 && kotlin.math.abs(luma - lastLuma) > 12) jumps++
                 lastLuma = luma
             }
