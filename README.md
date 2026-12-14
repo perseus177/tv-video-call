@@ -23,7 +23,7 @@ Requirements and architecture (Slovak): see the owner's planning documents.
 
 ## Build
 
-JDK 17, Android SDK (platform 35).
+JDK 17, Android SDK (platform 34).
 
 ```sh
 ./gradlew assembleDebug
