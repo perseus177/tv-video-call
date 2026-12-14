@@ -44,6 +44,8 @@ class UvcCameraController {
         val firstFrameSeq: Int = 0,
         /** true = plynulosť (fps sa neznižuje), false = jas (kamera smie znížiť fps pri slabom svetle). */
         val fpsLocked: Boolean = false,
+        /** Ochrana proti blikaniu svetiel: 0 = vyp., 1 = 50 Hz (Európa), 2 = 60 Hz. */
+        val powerLine: Int = 1,
     )
 
     private val _status = MutableStateFlow(Status())
@@ -60,6 +62,8 @@ class UvcCameraController {
      * Overené 2026-12-14 na TV: 30 fps v tme = zosilnený a rozmazaný obraz, 15 fps vyzerá lepšie.
      */
     private var lockFps = false
+    /** UVC Power Line Frequency: 1 = 50 Hz. C920 má z výroby 60 Hz → pri 50 Hz svetlách pulzuje jas. */
+    private var powerLine = 1
     private var chosen: Size? = null
 
     private var wantRunning = false
@@ -93,7 +97,7 @@ class UvcCameraController {
         wantRunning = false
         main.removeCallbacks(watchdog)
         releaseHelper()
-        update { Status(state = State.STOPPED, fpsLocked = lockFps) }
+        update { Status(state = State.STOPPED, fpsLocked = lockFps, powerLine = powerLine) }
         DiagLog.i("CAMERA", "stop")
     }
 
@@ -103,6 +107,14 @@ class UvcCameraController {
         update { copy(fpsLocked = locked) }
         DiagLog.i("CAMERA", "fps_mode", mapOf("locked" to locked))
         if (helper?.isCameraOpened == true) lockFrameRate()
+    }
+
+    /** Testovací prepínač ochrany proti blikaniu: 50 Hz → 60 Hz → vypnuté → 50 Hz. */
+    fun cyclePowerLine() {
+        powerLine = when (powerLine) { 1 -> 2; 2 -> 0; else -> 1 }
+        update { copy(powerLine = this@UvcCameraController.powerLine) }
+        DiagLog.i("CAMERA", "power_line_mode", mapOf("value" to powerLine))
+        if (helper?.isCameraOpened == true) applyPowerLine()
     }
 
     /** UI odovzdá SurfaceTexture z TextureView (alebo null, keď zanikne). */
@@ -299,6 +311,7 @@ class UvcCameraController {
         }
         logControls()
         lockFrameRate()
+        applyPowerLine()
         attachSurfaceAndStart()
     }
 
@@ -432,6 +445,23 @@ class UvcCameraController {
             if (before != want) c.setAutoExposurePriority(want)
             DiagLog.i("CAMERA", "ae_priority", mapOf("before" to before, "after" to c.getAutoExposurePriority()))
         }.onFailure { DiagLog.e("CAMERA", "ae_priority_failed", error = it) }
+    }
+
+    private fun applyPowerLine() {
+        val c = runCatching { helper?.getUVCControl() }.getOrNull() ?: return
+        runCatching {
+            if (!c.isPowerlineFrequencyEnable()) {
+                DiagLog.w("CAMERA", "power_line_unsupported")
+                return
+            }
+            val before = c.getPowerlineFrequency()
+            if (before != powerLine) c.setPowerlineFrequency(powerLine)
+            DiagLog.i("CAMERA", "power_line", mapOf(
+                "before" to before, "after" to c.getPowerlineFrequency(),
+                "gain" to runCatching { c.getGain() }.getOrNull(),
+                "backlightComp" to runCatching { c.getBacklightComp() }.getOrNull(),
+            ))
+        }.onFailure { DiagLog.e("CAMERA", "power_line_failed", error = it) }
     }
 
     private fun pick1080(sizes: List<Size>): Size? {

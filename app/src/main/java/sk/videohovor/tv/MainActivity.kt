@@ -294,6 +294,9 @@ fun CameraTestScreen(
             TvButton(
                 if (cs.fpsLocked) "Režim: Plynulosť (30 fps)" else "Režim: Jas (fps môže klesnúť)"
             ) { camera.setFpsLocked(!cs.fpsLocked) }
+            TvButton(
+                when (cs.powerLine) { 1 -> "Proti blikaniu: 50 Hz"; 2 -> "Proti blikaniu: 60 Hz"; else -> "Proti blikaniu: vyp." }
+            ) { camera.cyclePowerLine() }
             TvButton("🔊 Testovací tón") { TestTone.play() }
             TvButton(if (stressRunning) "Záťažový test beží…" else "Záťažový test 30×", enabled = !stressRunning) {
                 stressRunning = true
