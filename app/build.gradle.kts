@@ -12,8 +12,8 @@ android {
         applicationId = "sk.videohovor.tv"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.2.1"
+        versionCode = 12
+        versionName = "0.2.2"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }

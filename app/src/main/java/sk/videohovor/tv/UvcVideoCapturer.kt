@@ -22,6 +22,7 @@ class UvcVideoCapturer(
     private val main = Handler(Looper.getMainLooper())
     private var helper: SurfaceTextureHelper? = null
     private var observer: CapturerObserver? = null
+    private val probe = FrameProbe("CAPTURE")
 
     override fun initialize(helper: SurfaceTextureHelper, context: Context, observer: CapturerObserver) {
         this.helper = helper
@@ -33,6 +34,7 @@ class UvcVideoCapturer(
         sth.setTextureSize(width, height)
         sth.startListening { frame ->
             main.post { camera.onFrame() }
+            probe.onFrame(frame)
             observer?.onFrameCaptured(frame)
         }
         main.post { camera.setSurface(sth.surfaceTexture) }

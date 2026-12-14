@@ -74,6 +74,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
     private var localRenderer: SurfaceViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
     private var running = false
+    private val recvProbe = FrameProbe("RECEIVE")
 
     // pre výpočet rozdielov medzi meraniami
     private var lastBytes = 0L
@@ -231,6 +232,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
             if (name == "recv" && remoteTrack is VideoTrack) {
                 DiagLog.i("CALL", "remote_track")
                 remoteRenderer?.let { remoteTrack.addSink(it) }
+                remoteTrack.addSink { f -> recvProbe.onFrame(f) }
             }
         }
     }
