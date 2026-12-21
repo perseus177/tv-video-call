@@ -183,13 +183,13 @@ fun InCallScreen() {
         )
         AndroidView(
             factory = { ctx -> TextureViewRenderer(ctx).apply { init(m.eglBase.eglBaseContext); local = this } },
-            modifier = Modifier.align(corner.alignment()).padding(horizontal = 48.dp, vertical = 27.dp)
+            modifier = Modifier.align(corner.alignment()) // tesne pri okraji (želanie majiteľa)
                 .width(256.dp).height(144.dp),
         )
         if (moving) {
             // rámik je samostatný prvok nad obrazom, aby sa video plocha nemusela prekresľovať
             Box(
-                Modifier.align(corner.alignment()).padding(horizontal = 48.dp, vertical = 27.dp)
+                Modifier.align(corner.alignment()) // tesne pri okraji (želanie majiteľa)
                     .width(256.dp).height(144.dp).border(4.dp, Color.White),
                 contentAlignment = Alignment.BottomCenter,
             ) {
