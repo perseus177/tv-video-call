@@ -47,11 +47,11 @@ object ConfigStore {
                 tmp.renameTo(f)
                 _config.value = cfg
                 DiagLog.i("CONFIG", "config_saved", summary(cfg))
-                "OK: ${cfg.displayName}, kontakty: ${cfg.contacts.joinToString { it.label }}"
+                "OK: ${cfg.displayName}, contacts: ${cfg.contacts.joinToString { it.label }}"
             },
             onFailure = {
                 DiagLog.e("CONFIG", "config_rejected", error = it)
-                "CHYBA: ${it.message}"
+                "ERROR: ${it.message}"
             },
         )
     }
@@ -67,7 +67,7 @@ class ConfigReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
         val json = intent.getStringExtra("json")
-        val result = if (json == null) "CHYBA: chýba --es json" else ConfigStore.save(context, json)
+        val result = if (json == null) "ERROR: missing --es json" else ConfigStore.save(context, json)
         resultData = result
         setResultCode(if (result.startsWith("OK")) 1 else 0)
     }

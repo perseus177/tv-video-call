@@ -36,7 +36,7 @@ class NativeAec(initialProfile: Int = DEFAULT_PROFILE) {
 
     /** Zapíše nahrávku do [dir] ako <tag>_render.wav, _mic_in.wav, _mic_out.wav, _times.csv; vráti zhrnutie. */
     fun saveRecording(dir: String, tag: String): String =
-        if (handle != 0L) nativeRecSave(handle, dir, tag) else "hovor už skončil"
+        if (handle != 0L) nativeRecSave(handle, dir, tag) else "the call has already ended"
 
     fun setEnabled(on: Boolean) {
         if (handle != 0L) nativeSetEnabled(handle, on)
@@ -94,7 +94,7 @@ class NativeAec(initialProfile: Int = DEFAULT_PROFILE) {
         }
         /** Predvolený profil pre hovor — doladiť podľa porovnania ušami. */
         const val DEFAULT_PROFILE = 0
-        val PROFILE_NAMES = listOf("A: šum silno + zosilnenie", "B: šum mierne", "C: len ozvena")
+        val PROFILE_NAMES = listOf("A: strong NS + gain", "B: mild NS", "C: echo only")
         @JvmStatic private external fun nativeCreate(profile: Int): Long
         @JvmStatic private external fun nativeSetProfile(h: Long, profile: Int)
         @JvmStatic private external fun nativeRecStart(h: Long, seconds: Int)

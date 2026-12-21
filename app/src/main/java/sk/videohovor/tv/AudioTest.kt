@@ -93,7 +93,7 @@ class MicMeter(private val context: Context) {
                     DiagLog.i("AUDIO", "mic_waiting_for_usb")
                     waitingLogged = true
                 }
-                _status.value = MicStatus(message = "Čakám na mikrofón kamery…")
+                _status.value = MicStatus(message = tr(R.string.mic_waiting))
                 Thread.sleep(300)
                 continue
             }
@@ -113,13 +113,13 @@ class MicMeter(private val context: Context) {
                 AudioFormat.ENCODING_PCM_16BIT, max(minBuf, rate / 5 * 2))
         } catch (t: Throwable) {
             DiagLog.e("AUDIO", "mic_create_failed", error = t)
-            _status.value = MicStatus(message = "Mikrofón sa nedá otvoriť: $t")
+            _status.value = MicStatus(message = tr(R.string.mic_open_failed, t.toString()))
             Thread.sleep(1000)
             return
         }
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             DiagLog.e("AUDIO", "mic_not_initialized")
-            _status.value = MicStatus(message = "Mikrofón sa nepodarilo inicializovať")
+            _status.value = MicStatus(message = tr(R.string.mic_init_failed))
             record.release()
             Thread.sleep(1000)
             return
@@ -136,7 +136,7 @@ class MicMeter(private val context: Context) {
         if (routed == null || !isUsb(routed)) {
             // Systém nahrávanie z USB ešte nepustil (napr. chýba povolenie USB) — skúsime znova.
             DiagLog.w("AUDIO", "mic_not_routed_to_usb", mapOf("routed" to devName))
-            _status.value = MicStatus(message = "Čakám na mikrofón kamery…")
+            _status.value = MicStatus(message = tr(R.string.mic_waiting))
             runCatching { record.stop() }
             record.release()
             Thread.sleep(1000)
@@ -176,7 +176,7 @@ class MicMeter(private val context: Context) {
                 }
             } else {
                 DiagLog.w("AUDIO", "mic_read_error", mapOf("code" to n))
-                _status.value = _status.value.copy(receivingData = false, message = "Chyba čítania: $n")
+                _status.value = _status.value.copy(receivingData = false, message = tr(R.string.mic_read_error, n))
                 Thread.sleep(100)
             }
         }

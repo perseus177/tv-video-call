@@ -6,6 +6,7 @@ import android.os.Build
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        L10n.init(this)
         DiagLog.init(this)
         StallWatchdog.start()
         sk.videohovor.tv.config.ConfigStore.load(this)

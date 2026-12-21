@@ -1,5 +1,7 @@
 package sk.videohovor.tv.call
 
+import sk.videohovor.tv.R
+import sk.videohovor.tv.tr
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -135,7 +137,7 @@ object CallManager {
         _links.value = emptyMap()
         if (!foreground) return
         if (cfg.deviceId == AppConfig.EMPTY.deviceId) {
-            DiagLog.w("CALL", "signaling_off", mapOf("why" to "nenakonfigurované"))
+            DiagLog.w("CALL", "signaling_off", mapOf("why" to "not configured"))
             return
         }
         val gen = generation
@@ -172,8 +174,8 @@ object CallManager {
         DiagLog.i("UI", "press_call", mapOf("contact" to contactId))
         val s = signaling
         if (s == null) {
-            val why = startError?.let { "Hovory sa nepodarilo spustiť: $it" } ?: "Hovory nie sú nastavené"
-            DiagLog.w("CALL", "call_without_signaling", mapOf("why" to why))
+            val why = startError?.let { tr(R.string.end_not_started, it) } ?: tr(R.string.end_not_configured)
+            DiagLog.w("CALL", "call_without_signaling", mapOf("why" to (startError ?: "not configured")))
             _ui.value = Ui(CallState.IDLE, null, why, System.currentTimeMillis())
             return
         }
@@ -217,7 +219,7 @@ object CallManager {
             }
         }
         if (state == CallState.ENDED) {
-            DiagLog.i("CALL", "call_ended", mapOf("reason" to reason, "text" to endText(reason, info)))
+            DiagLog.i("CALL", "call_ended", mapOf("reason" to reason))
             NetMonitor.snapshot("call_end")
         }
         if (state == CallState.IDLE) DiagLog.callId = null
@@ -237,18 +239,18 @@ object CallManager {
     }
 
     private fun endText(reason: String?, info: CallInfo?): String {
-        val who = info?.peerName ?: "Druhá strana"
+        val who = info?.peerName ?: tr(R.string.other_side)
         val r = reason ?: ""
         return when {
-            r.startsWith("declined") -> "$who hovor odmietol(a)"
-            r.startsWith("busy") -> "$who práve telefonuje"
-            r.startsWith("timeout") -> "Nikto neprijal"
-            r.startsWith("unreachable") -> "$who je nedostupný — je tam TV zapnutá a appka otvorená?"
-            r.startsWith("version") -> "Iná verzia appky (${r.substringAfter(": ", "")}) — treba aktualizovať"
-            r.startsWith("unknown") -> "Druhá strana nepozná toto zariadenie (konfigurácia kontaktov)"
-            r.startsWith("connection_lost") -> "Spojenie sa prerušilo"
-            r.startsWith("hangup") || r.startsWith("remote_hangup") -> "Hovor ukončený"
-            else -> "Hovor skončil ($r)"
+            r.startsWith("declined") -> tr(R.string.end_declined, who)
+            r.startsWith("busy") -> tr(R.string.end_busy, who)
+            r.startsWith("timeout") -> tr(R.string.end_timeout)
+            r.startsWith("unreachable") -> tr(R.string.end_unreachable, who)
+            r.startsWith("version") -> tr(R.string.end_version, r.substringAfter(": ", ""))
+            r.startsWith("unknown") -> tr(R.string.end_unknown)
+            r.startsWith("connection_lost") -> tr(R.string.end_lost)
+            r.startsWith("hangup") || r.startsWith("remote_hangup") -> tr(R.string.end_hangup)
+            else -> tr(R.string.end_other, r)
         }
     }
 }

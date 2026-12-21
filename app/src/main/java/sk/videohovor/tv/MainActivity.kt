@@ -195,33 +195,33 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
             Column(
                 Modifier.width(230.dp).fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(BgSidebar).padding(16.dp)
             ) {
-                Text("Videohovor", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Text(tr(R.string.side_title), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(20.dp))
                 // UI1/UI5: tlačidlo pre každý kontakt z konfigurácie (EXT1)
                 if (config.contacts.isEmpty()) {
-                    SidebarItem("Volať…", screen == Screen.CALL) { screen = Screen.CALL }
+                    SidebarItem(tr(R.string.call_menu), screen == Screen.CALL) { screen = Screen.CALL }
                 } else {
                     config.contacts.forEach { c ->
                         val link = links[c.id]
                         val (sub, subColor) = when {
-                            link?.up == true -> "● pripojené" to Ok
-                            link?.reason?.startsWith("version") == true -> "⚠ iná verzia appky" to Warn
-                            link?.reason?.startsWith("unknown") == true -> "⚠ nespárované" to Warn
-                            else -> "○ nedostupné" to Color.Gray
+                            link?.up == true -> tr(R.string.link_up) to Ok
+                            link?.reason?.startsWith("version") == true -> tr(R.string.link_version) to Warn
+                            link?.reason?.startsWith("unknown") == true -> tr(R.string.link_unpaired) to Warn
+                            else -> tr(R.string.link_down) to Color.Gray
                         }
-                        SidebarItem("Volať ${c.label}", false, subtitle = sub, subtitleColor = subColor) {
+                        SidebarItem(tr(R.string.call_contact, c.label), false, subtitle = sub, subtitleColor = subColor) {
                             CallManager.call(c.id)
                         }
                     }
                 }
-                SidebarItem("Test kamery", screen == Screen.CAMERA, Modifier.focusRequester(firstFocus)) {
+                SidebarItem(tr(R.string.camera_test), screen == Screen.CAMERA, Modifier.focusRequester(firstFocus)) {
                     screen = Screen.CAMERA
                 }
-                SidebarItem("Info o zariadení", screen == Screen.INFO) { screen = Screen.INFO }
-                SidebarItem("Zrkadlový hovor", screen == Screen.LOOPBACK) { screen = Screen.LOOPBACK }
-                SidebarItem("Diagnostika", screen == Screen.LOG) { screen = Screen.LOG }
+                SidebarItem(tr(R.string.device_info), screen == Screen.INFO) { screen = Screen.INFO }
+                SidebarItem(tr(R.string.loopback), screen == Screen.LOOPBACK) { screen = Screen.LOOPBACK }
+                SidebarItem(tr(R.string.diagnostics), screen == Screen.LOG) { screen = Screen.LOG }
                 Spacer(Modifier.weight(1f))
-                Text("verzia ${BuildConfig.VERSION_NAME}", color = Color.Gray, fontSize = 16.sp)
+                Text(tr(R.string.version, BuildConfig.VERSION_NAME), color = Color.Gray, fontSize = 16.sp)
             }
             // ------------------------------------------------ STRED
             Box(Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp)) {
@@ -320,11 +320,10 @@ fun TvButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifie
 @Composable
 fun CallPlaceholder() {
     Column {
-        Text("Kontakty nie sú nastavené", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text(tr(R.string.no_contacts_title), color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text(
-            "Konfigurácia (komu sa dá volať) sa nahráva na diaľku cez ADB.\n" +
-                "Kým nie je nahratá, appka hovory neprijíma ani neuskutočňuje.",
+            tr(R.string.no_contacts_text),
             color = Color.LightGray, fontSize = 20.sp,
         )
     }
@@ -340,9 +339,9 @@ fun CameraTestScreen(
 ) {
     if (!granted) {
         Column {
-            Text("Chýba povolenie pre kameru a mikrofón.", color = Warn, fontSize = 20.sp)
+            Text(tr(R.string.no_permission), color = Warn, fontSize = 20.sp)
             Spacer(Modifier.height(12.dp))
-            Box(Modifier.width(260.dp)) { TvButton("Povoliť", onClick = onRequestPermissions) }
+            Box(Modifier.width(260.dp)) { TvButton(tr(R.string.allow), onClick = onRequestPermissions) }
         }
         return
     }
@@ -374,27 +373,27 @@ fun CameraTestScreen(
 
         // ---------------------------------------------- stav + tlačidlá
         Column(Modifier.width(270.dp)) {
-            Text("Kamera", color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Stat("Stav", stateText(cs.state), when (cs.state) {
+            Text(tr(R.string.camera), color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Stat(tr(R.string.stat_state), stateText(cs.state), when (cs.state) {
                 UvcCameraController.State.STREAMING -> Ok
                 UvcCameraController.State.ERROR -> Bad
                 else -> Warn
             })
-            Stat("Zariadenie", cs.device)
-            Stat("Formát", cs.size)
-            Stat("Snímky/s", "%.1f".format(cs.fps), if (cs.fps >= 28f) Ok else if (cs.fps > 0) Warn else Color.White)
-            Stat("Štart kamery", if (cs.firstFrameMs >= 0) "${cs.firstFrameMs} ms" else "-")
-            Stat("Zotavení", cs.recoveries.toString(), if (cs.recoveries == 0) Color.White else Warn)
+            Stat(tr(R.string.stat_device), cs.device)
+            Stat(tr(R.string.stat_format), cs.size)
+            Stat(tr(R.string.stat_fps), "%.1f".format(cs.fps), if (cs.fps >= 28f) Ok else if (cs.fps > 0) Warn else Color.White)
+            Stat(tr(R.string.stat_start), if (cs.firstFrameMs >= 0) "${cs.firstFrameMs} ms" else "-")
+            Stat(tr(R.string.stat_recoveries), cs.recoveries.toString(), if (cs.recoveries == 0) Color.White else Warn)
             Spacer(Modifier.height(12.dp))
-            TvButton("⛶ Na celú obrazovku", onClick = onFullscreen)
+            TvButton(tr(R.string.fullscreen), onClick = onFullscreen)
             TvButton(
-                if (cs.fpsLocked) "Režim: Plynulosť (30 fps)" else "Režim: Jas (fps môže klesnúť)"
+                if (cs.fpsLocked) tr(R.string.mode_smooth) else tr(R.string.mode_bright)
             ) { camera.setFpsLocked(!cs.fpsLocked) }
             TvButton(
-                when (cs.powerLine) { 1 -> "Proti blikaniu: 50 Hz"; 2 -> "Proti blikaniu: 60 Hz"; else -> "Proti blikaniu: vyp." }
+                when (cs.powerLine) { 1 -> tr(R.string.flicker_50); 2 -> tr(R.string.flicker_60); else -> tr(R.string.flicker_off) }
             ) { camera.cyclePowerLine() }
-            TvButton("🔊 Testovací tón") { TestTone.play() }
-            TvButton(if (stressRunning) "Záťažový test beží…" else "Záťažový test 30×", enabled = !stressRunning) {
+            TvButton(tr(R.string.test_tone)) { TestTone.play() }
+            TvButton(if (stressRunning) tr(R.string.stress_running) else tr(R.string.stress_start), enabled = !stressRunning) {
                 stressRunning = true
                 scope.launch {
                     stressText = camera.stressTest(30) { stressText = it }
@@ -479,14 +478,14 @@ fun FullscreenPreview(camera: UvcCameraController, onExit: () -> Unit) {
         CameraPreview(camera, Modifier.fillMaxSize())
         // Malý ukazovateľ v bezpečnej zóne (pre testovanie).
         Text(
-            "%.0f fps · %s".format(cs.fps, if (cs.fpsLocked) "plynulosť" else "jas"),
+            "%.0f fps · %s".format(cs.fps, if (cs.fpsLocked) tr(R.string.smooth) else tr(R.string.bright)),
             color = Color.White, fontSize = 16.sp,
             modifier = Modifier.align(Alignment.TopEnd).padding(horizontal = 48.dp, vertical = 27.dp)
                 .background(Color(0x88000000)).padding(horizontal = 8.dp, vertical = 4.dp),
         )
         if (showHint) {
             Text(
-                "Späť alebo OK = návrat",
+                tr(R.string.back_hint),
                 color = Color.White, fontSize = 20.sp,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp)
                     .background(Color(0xAA000000)).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -506,10 +505,10 @@ fun FullscreenPreview(camera: UvcCameraController, onExit: () -> Unit) {
 fun MicBar(ms: MicStatus) {
     val fraction = ((ms.levelDb + 60f) / 60f).coerceIn(0f, 1f)
     val label = when {
-        !ms.running -> ms.message.ifEmpty { "Mikrofón nebeží" }
-        !ms.receivingData -> "Žiadne dáta z mikrofónu!"
-        ms.levelDb > -50f -> "Prijíma zvuk"
-        else -> "Ticho"
+        !ms.running -> ms.message.ifEmpty { tr(R.string.mic_off) }
+        !ms.receivingData -> tr(R.string.mic_no_data)
+        ms.levelDb > -50f -> tr(R.string.mic_receiving)
+        else -> tr(R.string.mic_silence)
     }
     val color = when {
         !ms.running || !ms.receivingData -> Bad
@@ -525,7 +524,7 @@ fun MicBar(ms: MicStatus) {
         Spacer(Modifier.width(10.dp))
         Text("$label  (%.0f dB)".format(ms.levelDb), color = color, fontSize = 18.sp)
     }
-    Text("Mikrofón: ${ms.device}", color = Color.Gray, fontSize = 15.sp)
+    Text(tr(R.string.mic_device, ms.device), color = Color.Gray, fontSize = 15.sp)
 }
 
 @Composable
@@ -536,13 +535,15 @@ fun Stat(name: String, value: String, color: Color = Color.White) {
     }
 }
 
+private val PROFILE_LABELS = listOf(R.string.profile_a, R.string.profile_b, R.string.profile_c)
+
 fun stateText(s: UvcCameraController.State) = when (s) {
-    UvcCameraController.State.STOPPED -> "Zastavená"
-    UvcCameraController.State.WAITING_DEVICE -> "Čakám na kameru"
-    UvcCameraController.State.OPENING -> "Otváram kameru…"
-    UvcCameraController.State.STREAMING -> "Beží"
-    UvcCameraController.State.RECOVERING -> "Obnovujem…"
-    UvcCameraController.State.ERROR -> "Chyba"
+    UvcCameraController.State.STOPPED -> tr(R.string.cam_stopped)
+    UvcCameraController.State.WAITING_DEVICE -> tr(R.string.cam_waiting)
+    UvcCameraController.State.OPENING -> tr(R.string.cam_opening)
+    UvcCameraController.State.STREAMING -> tr(R.string.cam_running)
+    UvcCameraController.State.RECOVERING -> tr(R.string.cam_recovering)
+    UvcCameraController.State.ERROR -> tr(R.string.cam_error)
 }
 
 @Composable
@@ -550,13 +551,13 @@ fun InfoScreen() {
     val ctx = LocalContext.current
     val cfg by ConfigStore.config.collectAsState()
     val lines = remember(cfg) { (callConfigLines(cfg) + DeviceInfo.collect(ctx).lines()) }
-    TextLines("Info o zariadení", lines)
+    TextLines(tr(R.string.device_info), lines)
 }
 
 @Composable
 fun LogScreen() {
     val recent by DiagLog.recent.collectAsState()
-    TextLines("Diagnostika (posledné udalosti)", recent.reversed())
+    TextLines(tr(R.string.log_title), recent.reversed())
 }
 
 /** Zoznam riadkov, ktorým sa dá na TV listovať šípkami (každý riadok je fokusovateľný). */
@@ -588,17 +589,15 @@ fun TextLines(title: String, lines: List<String>) {
 @Composable
 fun LoopbackIntro(granted: Boolean, onStart: () -> Unit) {
     Column {
-        Text("Zrkadlový hovor (test)", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text(tr(R.string.loopback_title), color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text(
-            "Obraz z kamery prejde celou cestou hovoru — hardvérové kódovanie, WebRTC spojenie, " +
-                "dekódovanie — a vráti sa na túto TV. Meria výkon Shieldu a oneskorenie pri 1080p.\n" +
-                "Zvuk sa v tomto teste neprenáša.",
+            tr(R.string.loopback_text),
             color = Color.LightGray, fontSize = 18.sp,
         )
         Spacer(Modifier.height(16.dp))
         Box(Modifier.width(320.dp)) {
-            TvButton("▶ Spustiť zrkadlový hovor", enabled = granted, onClick = onStart)
+            TvButton(tr(R.string.loopback_start), enabled = granted, onClick = onStart)
         }
     }
 }
@@ -655,16 +654,16 @@ fun LoopbackScreen(camera: UvcCameraController, onExit: () -> Unit) {
                 .background(Color(0x99000000)).padding(10.dp)
         ) {
             val ok = stats.recvFps >= 25
-            Text("Zrkadlový hovor · ${stats.state}", color = Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Text("Odoslané ${stats.sendRes} @ %.0f fps · %d kb/s".format(stats.sendFps, stats.bitrateKbps), color = Color.White, fontSize = 16.sp)
-            Text("Prijaté ${stats.recvRes} @ %.0f fps".format(stats.recvFps), color = if (ok) Ok else Warn, fontSize = 16.sp)
-            Text("Kodek ${stats.codec.removePrefix("video/")} · kóder ${stats.encoder}", color = Color.White, fontSize = 15.sp)
-            Text("Dekodér ${stats.decoder}", color = Color.White, fontSize = 15.sp)
-            Text("Kódovanie %.0f ms · buffer %.0f ms · dekódovanie %.0f ms ⇒ ~%.0f ms".format(
+            Text(tr(R.string.lb_header, stats.state), color = Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(tr(R.string.lb_sent, stats.sendRes, stats.sendFps, stats.bitrateKbps), color = Color.White, fontSize = 16.sp)
+            Text(tr(R.string.lb_received, stats.recvRes, stats.recvFps), color = if (ok) Ok else Warn, fontSize = 16.sp)
+            Text(tr(R.string.lb_codec, stats.codec.removePrefix("video/"), stats.encoder), color = Color.White, fontSize = 15.sp)
+            Text(tr(R.string.lb_decoder, stats.decoder), color = Color.White, fontSize = 15.sp)
+            Text(tr(R.string.lb_times,
                 stats.encodeMs, stats.jitterMs, stats.decodeMs, stats.pipelineMs), color = Color.White, fontSize = 15.sp)
-            Text("Zvuk ${stats.audioCodec.removePrefix("audio/")} %d kb/s · mikrofón %.2f · prehrávanie %.2f · buffer %.0f ms · AEC3 ERL %.0f / ERLE %.0f dB · onesk. %.0f ms".format(
+            Text(tr(R.string.lb_audio, stats.audioCodec.removePrefix("audio/"),
                 stats.audioKbps, stats.micLevel, stats.playLevel, stats.audioJbMs, stats.erl, stats.erle, stats.aecDelayMs), color = Color.White, fontSize = 15.sp)
-            Text("CPU appky %.0f %% jadra · obmedzenie: %s · zahodené snímky %d · kamera %.0f fps".format(
+            Text(tr(R.string.lb_cpu,
                 stats.cpuPercent, stats.qualityLimit, stats.framesDropped, cs.fps), color = Color.LightGray, fontSize = 15.sp)
         }
         // Dva riadky tlačidiel (obrazovka má na šírku len 960 dp)
@@ -674,28 +673,28 @@ fun LoopbackScreen(camera: UvcCameraController, onExit: () -> Unit) {
         ) {
             if (stats.recording || stats.lastRecording.isNotEmpty()) {
                 Text(
-                    if (stats.recording) "⏺ Nahrávam zvuk…" else "Nahrané: ${stats.lastRecording}",
+                    if (stats.recording) tr(R.string.rec_running) else tr(R.string.rec_done, stats.lastRecording),
                     color = if (stats.recording) Bad else Color.LightGray, fontSize = 15.sp,
                     modifier = Modifier.background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 2.dp),
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Box(Modifier.width(250.dp)) {
-                    TvButton(if (stats.aecOn) "Potlač. ozveny: zap." else "Potlač. ozveny: VYP.") { call.toggleAec() }
+                    TvButton(if (stats.aecOn) tr(R.string.aec_on) else tr(R.string.aec_off)) { call.toggleAec() }
                 }
                 Box(Modifier.width(310.dp)) {
-                    TvButton("Zvuk ${NativeAec.PROFILE_NAMES[stats.audioProfile]}") { call.cycleAudioProfile() }
+                    TvButton(tr(R.string.audio_profile, tr(PROFILE_LABELS[stats.audioProfile]))) { call.cycleAudioProfile() }
                 }
                 Box(Modifier.width(250.dp)) {
-                    TvButton("⏺ Nahrať 12 s (test)", enabled = !stats.recording) { call.recordDiagnostics(12, "tlacidlo") }
+                    TvButton(tr(R.string.rec_start), enabled = !stats.recording) { call.recordDiagnostics(12, "tlacidlo") }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Box(Modifier.width(220.dp)) {
-                    TvButton("■ Ukončiť", modifier = Modifier.focusRequester(exitFocus), onClick = onExit)
+                    TvButton(tr(R.string.end_button), modifier = Modifier.focusRequester(exitFocus), onClick = onExit)
                 }
                 Box(Modifier.width(280.dp)) {
-                    TvButton(if (stats.audioOn) "🔊 Zvuk v zrkadle: zap." else "🔇 Zvuk v zrkadle: vyp.") { call.toggleAudio() }
+                    TvButton(if (stats.audioOn) tr(R.string.mirror_audio_on) else tr(R.string.mirror_audio_off)) { call.toggleAudio() }
                 }
             }
         }

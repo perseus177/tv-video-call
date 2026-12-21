@@ -245,7 +245,7 @@ class UvcCameraController {
      * Simuluje „štart hovoru“, pri ktorom kamera s Duo občas nenabehla.
      */
     suspend fun stressTest(cycles: Int, progress: (String) -> Unit): String {
-        if (_status.value.state != State.STREAMING) return "Kamera nebeží — najprv spustite náhľad."
+        if (_status.value.state != State.STREAMING) return tr(R.string.stress_not_running)
         stressRunning = true
         DiagLog.i("CAMERA", "stress_start", mapOf("cycles" to cycles))
         val times = mutableListOf<Long>()
@@ -280,18 +280,17 @@ class UvcCameraController {
                     createHelperAndSelect()
                     withTimeoutOrNull(8000) { status.first { it.state == State.STREAMING } }
                 }
-                progress("Cyklus $i/$cycles — OK ${times.size}, zlyhaní $fails" +
-                    (times.lastOrNull()?.let { ", posledný štart $it ms" } ?: ""))
+                progress(tr(R.string.stress_progress, i, cycles, times.size, fails) +
+                    (times.lastOrNull()?.let { tr(R.string.stress_last, it) } ?: ""))
             }
         } finally {
             stressRunning = false
             closeWaiter = null
         }
         val summary = if (times.isEmpty()) {
-            "Záťažový test: 0/$cycles úspešných."
+            tr(R.string.stress_zero, cycles)
         } else {
-            "Záťažový test: ${times.size}/$cycles OK, zlyhaní $fails; štart kamery " +
-                "min ${times.min()} / priemer ${times.average().toLong()} / max ${times.max()} ms"
+            tr(R.string.stress_summary, times.size, cycles, fails, times.min(), times.average().toLong(), times.max())
         }
         DiagLog.i("CAMERA", "stress_done", mapOf(
             "ok" to times.size, "fail" to fails,
@@ -337,13 +336,13 @@ class UvcCameraController {
             if (device != null && device.deviceName == this@UvcCameraController.device?.deviceName) {
                 this@UvcCameraController.device = null
                 surfaceAttached = false
-                update { copy(state = State.WAITING_DEVICE, device = "-", fps = 0f, message = "Kamera bola odpojená — čakám na pripojenie") }
+                update { copy(state = State.WAITING_DEVICE, device = "-", fps = 0f, message = tr(R.string.cam_unplugged)) }
             }
         }
 
         override fun onCancel(device: UsbDevice?) {
             DiagLog.e("CAMERA", "usb_permission_denied")
-            update { copy(state = State.ERROR, message = "Povolenie pre USB kameru bolo zamietnuté") }
+            update { copy(state = State.ERROR, message = tr(R.string.cam_usb_denied)) }
         }
     }
 
@@ -357,7 +356,7 @@ class UvcCameraController {
         if (cam != null) {
             select(cam)
         } else {
-            update { copy(state = State.WAITING_DEVICE, message = "Pripojte USB kameru") }
+            update { copy(state = State.WAITING_DEVICE, message = tr(R.string.cam_plug_in)) }
         }
     }
 
@@ -478,7 +477,7 @@ class UvcCameraController {
     private fun recover(reason: String) {
         recoveryStep++
         DiagLog.w("CAMERA", "recover", mapOf("reason" to reason, "step" to recoveryStep))
-        update { copy(state = State.RECOVERING, recoveries = recoveries + 1, fps = 0f, message = "Kamera neodpovedá — skúšam znova (krok $recoveryStep)") }
+        update { copy(state = State.RECOVERING, recoveries = recoveries + 1, fps = 0f, message = tr(R.string.cam_retry, recoveryStep)) }
         val h = helper
         when (recoveryStep) {
             1 -> {
@@ -507,7 +506,7 @@ class UvcCameraController {
             else -> {
                 DiagLog.e("CAMERA", "recover_gave_up", mapOf("reason" to reason))
                 gaveUpAt = System.currentTimeMillis()
-                update { copy(state = State.ERROR, message = "Kamera neodpovedá ani po resete — skúšam ďalej. Pomôcť môže odpojiť a pripojiť kameru.") }
+                update { copy(state = State.ERROR, message = tr(R.string.cam_reset_failed)) }
             }
         }
     }

@@ -20,20 +20,20 @@ object DeviceInfo {
 
     fun collect(context: Context): String {
         val sb = StringBuilder()
-        sb.appendLine("Zariadenie: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
+        sb.appendLine(tr(R.string.di_device, "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})"))
         sb.appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), build ${Build.DISPLAY}")
-        sb.appendLine("Appka: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        sb.appendLine(tr(R.string.di_app, "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"))
         sb.appendLine()
-        sb.appendLine("— USB zariadenia —")
+        sb.appendLine(tr(R.string.di_usb))
         usbDevices(context).forEach { sb.appendLine(it) }
         sb.appendLine()
-        sb.appendLine("— Kamery cez Camera2 (systémová cesta) —")
+        sb.appendLine(tr(R.string.di_cameras))
         camera2(context).forEach { sb.appendLine(it) }
         sb.appendLine()
-        sb.appendLine("— Zvuk: vstupy / výstupy —")
+        sb.appendLine(tr(R.string.di_audio))
         audioDevices(context).forEach { sb.appendLine(it) }
         sb.appendLine()
-        sb.appendLine("— Video kodeky (1080p30 = podporuje 1920×1080 pri 30 fps) —")
+        sb.appendLine(tr(R.string.di_codecs))
         codecs().forEach { sb.appendLine(it) }
         return sb.toString()
     }
@@ -50,15 +50,15 @@ object DeviceInfo {
             DiagLog.i("SYSTEM", "usb_device", mapOf("dev" to line, "name" to d.deviceName))
             line
         }
-        list.ifEmpty { listOf("(žiadne)") }
-    }.getOrElse { listOf("chyba: $it") }
+        list.ifEmpty { listOf(tr(R.string.info_none)) }
+    }.getOrElse { listOf(tr(R.string.di_error, it.toString())) }
 
     fun camera2(context: Context): List<String> = runCatching {
         val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val ids = cm.cameraIdList
         if (ids.isEmpty()) {
             DiagLog.i("CAMERA", "camera2_none")
-            return@runCatching listOf("(žiadna — Camera2 kameru nevidí)")
+            return@runCatching listOf(tr(R.string.di_no_camera2))
         }
         ids.map { id ->
             val ch = cm.getCameraCharacteristics(id)
@@ -74,14 +74,14 @@ object DeviceInfo {
             DiagLog.i("CAMERA", "camera2_device", mapOf("id" to id, "facing" to facing, "maxYuv" to max?.toString()))
             line
         }
-    }.getOrElse { listOf("chyba: $it") }
+    }.getOrElse { listOf(tr(R.string.di_error, it.toString())) }
 
     fun audioDevices(context: Context): List<String> = runCatching {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val ins = am.getDevices(AudioManager.GET_DEVICES_INPUTS).map { "IN  ${typeName(it.type)} ${it.productName}" }
         val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { "OUT ${typeName(it.type)} ${it.productName}" }
         (ins + outs).onEach { DiagLog.i("AUDIO", "audio_device", mapOf("dev" to it)) }
-    }.getOrElse { listOf("chyba: $it") }
+    }.getOrElse { listOf(tr(R.string.di_error, it.toString())) }
 
     fun codecs(): List<String> = runCatching {
         val types = listOf("video/avc", "video/hevc", "video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9")
@@ -91,7 +91,7 @@ object DeviceInfo {
                 info.supportedTypes.filter { it in types }.map { type -> codecLine(info, type) }
             }
             .onEach { DiagLog.i("MEDIA", "codec", mapOf("codec" to it)) }
-    }.getOrElse { listOf("chyba: $it") }
+    }.getOrElse { listOf(tr(R.string.di_error, it.toString())) }
 
     private fun codecLine(info: MediaCodecInfo, type: String): String {
         val kind = if (info.isEncoder) "ENC" else "DEC"

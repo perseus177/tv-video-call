@@ -60,7 +60,7 @@ object Codec {
 
     /** Neznáma alebo poškodená správa → IllegalArgumentException. */
     fun decode(line: String): Msg {
-        val o = runCatching { JSONObject(line) }.getOrElse { throw IllegalArgumentException("nie je JSON") }
+        val o = runCatching { JSONObject(line) }.getOrElse { throw IllegalArgumentException("not JSON") }
         fun s(k: String) = o.optString(k, "")
         fun sOrNull(k: String) = if (o.isNull(k) || !o.has(k)) null else o.getString(k)
         return when (o.optString("t")) {
@@ -76,7 +76,7 @@ object Codec {
             "status" -> Msg.Status(s("callId"), o.optBoolean("cameraCovered", false), o.optBoolean("micMissing", false))
             "ping" -> Msg.Ping
             "pong" -> Msg.Pong
-            else -> throw IllegalArgumentException("neznámy typ správy: ${o.optString("t")}")
+            else -> throw IllegalArgumentException("unknown message type: ${o.optString("t")}")
         }
     }
 }

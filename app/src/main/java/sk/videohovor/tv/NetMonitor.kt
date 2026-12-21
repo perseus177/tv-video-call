@@ -102,7 +102,7 @@ object NetMonitor {
         c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
         c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
         c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-        else -> "iné"
+        else -> "other"
     }
 
     /** Rozsah Tailscale 100.64.0.0/10. */

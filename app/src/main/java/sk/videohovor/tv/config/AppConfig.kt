@@ -52,7 +52,7 @@ data class AppConfig(
         fun fromJson(text: String): AppConfig {
             val o = JSONObject(text)
             val deviceId = o.getString("deviceId").trim()
-            require(deviceId.isNotEmpty()) { "deviceId je prázdne" }
+            require(deviceId.isNotEmpty()) { "deviceId is empty" }
             val contacts = o.optJSONArray("contacts") ?: JSONArray()
             val list = (0 until contacts.length()).map { i ->
                 val c = contacts.getJSONObject(i)
@@ -63,13 +63,13 @@ data class AppConfig(
                     port = c.optInt("port", DEFAULT_PORT),
                     key = c.getString("key"),
                 ).also {
-                    require(it.id.isNotEmpty() && it.label.isNotEmpty()) { "kontakt $i: prázdne id/label" }
-                    require(it.id != deviceId) { "kontakt ${it.id}: id je rovnaké ako deviceId tohto zariadenia" }
-                    require(it.key.length >= 16) { "kontakt ${it.id}: kľúč musí mať aspoň 16 znakov" }
-                    require(it.port in 1..65535) { "kontakt ${it.id}: neplatný port" }
+                    require(it.id.isNotEmpty() && it.label.isNotEmpty()) { "contact $i: empty id/label" }
+                    require(it.id != deviceId) { "contact ${it.id}: id is the same as the deviceId of this device" }
+                    require(it.key.length >= 16) { "contact ${it.id}: key must have at least 16 characters" }
+                    require(it.port in 1..65535) { "contact ${it.id}: invalid port" }
                 }
             }
-            require(list.map { it.id }.toSet().size == list.size) { "duplicitné id kontaktov" }
+            require(list.map { it.id }.toSet().size == list.size) { "duplicate contact id" }
             return AppConfig(
                 deviceId = deviceId,
                 displayName = o.optString("displayName", deviceId).trim(),

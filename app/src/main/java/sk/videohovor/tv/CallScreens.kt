@@ -71,17 +71,17 @@ fun IncomingCallScreen(name: String) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("📞", fontSize = 72.sp)
             Spacer(Modifier.height(16.dp))
-            Text("Volá $name", color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold)
+            Text(tr(R.string.incoming, name), color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
             CameraStatusLine()
             HealthWarnings(modifier = Modifier.padding(top = 12.dp))
             Spacer(Modifier.height(28.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                 Box(Modifier.width(260.dp)) {
-                    TvButton("✅ Prijať", modifier = Modifier.focusRequester(acceptFocus)) { CallManager.accept() }
+                    TvButton(tr(R.string.accept), modifier = Modifier.focusRequester(acceptFocus)) { CallManager.accept() }
                 }
                 Box(Modifier.width(260.dp)) {
-                    TvButton("✖ Odmietnuť") { CallManager.reject() }
+                    TvButton(tr(R.string.decline)) { CallManager.reject() }
                 }
             }
         }
@@ -97,10 +97,10 @@ fun OutgoingCallScreen(ui: CallManager.Ui) {
     val name = ui.info?.peerName ?: "…"
     Box(Modifier.fillMaxSize().background(CallBg), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("Volám $name…", color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold)
+            Text(tr(R.string.outgoing, name), color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
             Text(
-                if (ui.state == CallState.OUTGOING_RINGING) "Zvoní" else "Spájam",
+                if (ui.state == CallState.OUTGOING_RINGING) tr(R.string.ringing) else tr(R.string.connecting_short),
                 color = Color.LightGray, fontSize = 24.sp,
             )
             Spacer(Modifier.height(16.dp))
@@ -108,7 +108,7 @@ fun OutgoingCallScreen(ui: CallManager.Ui) {
             HealthWarnings(modifier = Modifier.padding(top = 12.dp))
             Spacer(Modifier.height(28.dp))
             Box(Modifier.width(260.dp)) {
-                TvButton("✖ Zrušiť", modifier = Modifier.focusRequester(cancelFocus)) { CallManager.hangup() }
+                TvButton(tr(R.string.cancel), modifier = Modifier.focusRequester(cancelFocus)) { CallManager.hangup() }
             }
         }
     }
@@ -194,7 +194,7 @@ fun InCallScreen() {
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 Text(
-                    "Šípky = presunúť · OK = hotovo", color = Color.White, fontSize = 14.sp,
+                    tr(R.string.move_hint), color = Color.White, fontSize = 14.sp,
                     modifier = Modifier.padding(bottom = 8.dp).background(Color(0xAA000000)).padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
@@ -204,11 +204,11 @@ fun InCallScreen() {
                 Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = if (corner == SelfViewCorner.TOP_LEFT) 180.dp else 100.dp)
                     .background(Color(0x99000000)).padding(10.dp)
             ) {
-                Text("Spojenie: ${stats.ice} · RTT %.0f ms".format(stats.rttMs), color = Color.White, fontSize = 16.sp)
-                Text("Odosielam ${stats.sendRes} @ %.0f fps · %d kb/s".format(stats.sendFps, stats.sendKbps), color = Color.White, fontSize = 16.sp)
-                Text("Prijímam ${stats.recvRes} @ %.0f fps · %d kb/s".format(stats.recvFps, stats.recvKbps), color = Color.White, fontSize = 16.sp)
-                Text("Kóder ${stats.encoder} · dekodér ${stats.decoder} · obmedzenie ${stats.qualityLimit}", color = Color.LightGray, fontSize = 15.sp)
-                Text("AEC3: ERL %.0f dB · ERLE %.0f dB · oneskorenie %.0f ms".format(stats.erl, stats.erle, stats.aecDelayMs), color = Color.LightGray, fontSize = 15.sp)
+                Text(tr(R.string.st_connection, stats.ice, stats.rttMs), color = Color.White, fontSize = 16.sp)
+                Text(tr(R.string.st_sending, stats.sendRes, stats.sendFps, stats.sendKbps), color = Color.White, fontSize = 16.sp)
+                Text(tr(R.string.st_receiving, stats.recvRes, stats.recvFps, stats.recvKbps), color = Color.White, fontSize = 16.sp)
+                Text(tr(R.string.st_codecs, stats.encoder, stats.decoder, stats.qualityLimit), color = Color.LightGray, fontSize = 15.sp)
+                Text(tr(R.string.st_aec, stats.erl, stats.erle, stats.aecDelayMs), color = Color.LightGray, fontSize = 15.sp)
             }
         }
         IceStatus(stats.ice, Modifier.align(Alignment.Center))
@@ -217,7 +217,7 @@ fun InCallScreen() {
             CameraStatusLine(onlyProblems = true)
         }
         HealthWarnings(
-            peerName = CallManager.ui.collectAsState().value.info?.peerName ?: "Druhá strana",
+            peerName = CallManager.ui.collectAsState().value.info?.peerName ?: tr(R.string.other_side),
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (corner.bottom) 184.dp else 72.dp), // nad stavom kamery / vlastným obrazom
         )
         HangupButton(
@@ -253,7 +253,7 @@ private fun HangupButton(modifier: Modifier = Modifier, selected: Boolean, onCli
     ) {
         Image(painterResource(R.drawable.ic_call_end), contentDescription = null, modifier = Modifier.size(26.dp))
         Text(
-            "Ukončiť", color = Color.Black, fontSize = 14.sp,
+            tr(R.string.hangup), color = Color.Black, fontSize = 14.sp,
             style = TextStyle(shadow = Shadow(Color.White, Offset.Zero, blurRadius = 8f)),
         )
     }
@@ -264,9 +264,9 @@ private fun HangupButton(modifier: Modifier = Modifier, selected: Boolean, onCli
 private fun IceStatus(ice: String, modifier: Modifier = Modifier) {
     val (text, color) = when (ice) {
         "CONNECTED", "COMPLETED" -> return
-        "FAILED" -> "Obraz a zvuk sa nepodarilo spojiť — ukončite hovor a zavolajte znova" to Red
-        "DISCONNECTED" -> "Spojenie vypadlo — obnovujem…" to Orange
-        else -> "Spájam obraz a zvuk…" to Color.White
+        "FAILED" -> tr(R.string.ice_failed) to Red
+        "DISCONNECTED" -> tr(R.string.ice_disconnected) to Orange
+        else -> tr(R.string.ice_connecting) to Color.White
     }
     Text(
         text, color = color, fontSize = 28.sp, textAlign = TextAlign.Center,
@@ -279,11 +279,11 @@ private fun IceStatus(ice: String, modifier: Modifier = Modifier) {
 fun CameraStatusLine(onlyProblems: Boolean = false) {
     val cs by Devices.camera.status.collectAsState()
     val (text, color) = when (cs.state) {
-        UvcCameraController.State.STREAMING -> "Kamera pripravená" to Green
-        UvcCameraController.State.WAITING_DEVICE -> "Kamera nie je pripojená" to Orange
+        UvcCameraController.State.STREAMING -> tr(R.string.camline_ready) to Green
+        UvcCameraController.State.WAITING_DEVICE -> tr(R.string.camline_missing) to Orange
         UvcCameraController.State.RECOVERING, UvcCameraController.State.ERROR ->
-            cs.message.ifEmpty { "Kamera neodpovedá" } to Red
-        else -> "Kamera sa spúšťa…" to Color.LightGray
+            cs.message.ifEmpty { tr(R.string.camline_dead) } to Red
+        else -> tr(R.string.camline_starting) to Color.LightGray
     }
     if (onlyProblems && cs.state == UvcCameraController.State.STREAMING) return
     Text(
@@ -340,12 +340,12 @@ fun callConfigLines(cfg: AppConfig): List<String> {
             .flatMap { ni -> ni.inetAddresses.toList().filter { it.address.size == 4 }.map { "${ni.name} ${it.hostAddress}" } }
     }.getOrDefault(emptyList())
     return listOf(
-        "— Hovory —",
-        "Toto zariadenie: ${cfg.displayName} (id ${cfg.deviceId}), čaká na porte ${cfg.listenPort}",
-        "Kontakty: " + (cfg.contacts.joinToString {
-            if (it.host.isBlank()) "${it.label} (čakáme, kým sa pripojí)" else "${it.label} → ${it.host}:${it.port}"
-        }.ifEmpty { "(žiadne)" }),
-        "IP adresy: " + ips.joinToString(", "),
+        tr(R.string.info_calls),
+        tr(R.string.info_this_device, cfg.displayName, cfg.deviceId, cfg.listenPort),
+        tr(R.string.info_contacts, cfg.contacts.joinToString {
+            if (it.host.isBlank()) tr(R.string.info_waiting, it.label) else "${it.label} → ${it.host}:${it.port}"
+        }.ifEmpty { tr(R.string.info_none) }),
+        tr(R.string.info_ips, ips.joinToString(", ")),
         "",
     )
 }

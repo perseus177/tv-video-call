@@ -157,9 +157,9 @@ object DeviceHealth {
 
     // ------------------------------------------------------------------ texty
 
-    const val TEXT_COVERED = "Kamera je zakrytá — odsuňte krytku na kamere"
-    const val TEXT_MIC = "Mikrofón kamery nefunguje — odpojte kábel kamery a znova ho zapojte"
+    val TEXT_COVERED get() = tr(R.string.warn_covered)
+    val TEXT_MIC get() = tr(R.string.warn_mic)
 
-    fun peerCoveredText(name: String) = "$name: kamera je zakrytá (alebo je tam úplná tma)"
-    fun peerMicText(name: String) = "$name: nefunguje mikrofón — nepočujete ich"
+    fun peerCoveredText(name: String) = tr(R.string.warn_peer_covered, name)
+    fun peerMicText(name: String) = tr(R.string.warn_peer_mic, name)
 }

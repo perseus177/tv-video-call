@@ -1,5 +1,7 @@
 package sk.videohovor.tv.call
 
+import sk.videohovor.tv.R
+import sk.videohovor.tv.tr
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
@@ -42,7 +44,7 @@ import sk.videohovor.tv.signaling.Msg
 
 /** Štatistiky hovoru pre debug prekrytie a log (NFR9). */
 data class MediaStats(
-    val ice: String = "pripájam…",
+    val ice: String = tr(R.string.conn_connecting),
     val sendRes: String = "-", val sendFps: Double = 0.0, val sendKbps: Long = 0,
     val recvRes: String = "-", val recvFps: Double = 0.0, val recvKbps: Long = 0,
     val rttMs: Double = 0.0, val encoder: String = "-", val decoder: String = "-",
@@ -269,7 +271,7 @@ class CallMedia(
         if (wasRunning) {
             DiagLog.i("CALL", "media_stop")
             val s = (android.os.SystemClock.elapsedRealtime() - mediaStartedAt) / 1000
-            DiagLog.i("NET", "call_summary", mapOf<String, Any?>("durationS" to s) + (net.summary() ?: mapOf("stats" to "žiadne")))
+            DiagLog.i("NET", "call_summary", mapOf<String, Any?>("durationS" to s) + (net.summary() ?: mapOf("stats" to "none")))
         }
     }
 

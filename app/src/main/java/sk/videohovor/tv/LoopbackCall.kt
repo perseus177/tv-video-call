@@ -36,7 +36,7 @@ import java.io.File
 
 /** Štatistiky zrkadlového hovoru pre prekrytie na TV a log (NFR9). */
 data class CallStats(
-    val state: String = "pripájam…",
+    val state: String = tr(R.string.conn_connecting),
     val sendRes: String = "-",
     val sendFps: Double = 0.0,
     val recvRes: String = "-",
@@ -197,7 +197,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         val recv = f.createPeerConnection(config, observer("recv") { c -> pcSend?.addIceCandidate(c) })
         if (send == null || recv == null) {
             DiagLog.e("CALL", "peerconnection_create_failed")
-            _stats.value = _stats.value.copy(state = "chyba: PeerConnection")
+            _stats.value = _stats.value.copy(state = tr(R.string.conn_error))
             return
         }
         pcSend = send
@@ -252,19 +252,19 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
      * Len v tomto teste a len na výslovný pokyn (tlačidlo alebo ADB); súbory v files/rec sa po analýze mažú.
      */
     fun recordDiagnostics(seconds: Int, tag: String): String {
-        val a = aec ?: return "zrkadlový hovor nebeží"
-        if (_stats.value.recording) return "už sa nahráva"
+        val a = aec ?: return "loopback call is not running"
+        if (_stats.value.recording) return "already recording"
         val safeTag = tag.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.ifEmpty { "rec" }
         val dir = File(context.filesDir, "rec").apply { mkdirs() }
         a.startRecording(seconds)
         _stats.value = _stats.value.copy(recording = true)
         DiagLog.i("AUDIO", "rec_start", mapOf("seconds" to seconds, "tag" to safeTag, "profile" to _stats.value.audioProfile))
         main.postDelayed({
-            val res = aec?.saveRecording(dir.absolutePath, safeTag) ?: "hovor skončil pred uložením"
+            val res = aec?.saveRecording(dir.absolutePath, safeTag) ?: tr(R.string.rec_ended_early)
             _stats.value = _stats.value.copy(recording = false, lastRecording = "$safeTag: $res")
             DiagLog.i("AUDIO", "rec_saved", mapOf("tag" to safeTag, "result" to res))
         }, seconds * 1000L + 300)
-        return "OK: nahrávam $seconds s ako $safeTag"
+        return "OK: recording $seconds s as $safeTag"
     }
 
     /** Testovací prepínač zvukového profilu (A → B → C → A). */
@@ -344,10 +344,10 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
             DiagLog.i("ICE", "ice_state", mapOf("pc" to name, "state" to state?.name))
             if (name == "recv") _stats.value = _stats.value.copy(state = when (state) {
-                PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> "spojené"
+                PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> tr(R.string.conn_connected)
                 PeerConnection.IceConnectionState.FAILED -> "spojenie zlyhalo"
-                PeerConnection.IceConnectionState.DISCONNECTED -> "prerušené"
-                else -> "pripájam…"
+                PeerConnection.IceConnectionState.DISCONNECTED -> tr(R.string.conn_interrupted)
+                else -> tr(R.string.conn_connecting)
             })
         }
         override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
@@ -389,7 +389,7 @@ class LoopbackCall(private val context: Context, private val camera: UvcCameraCo
 
     private fun sdpFailed(step: String, error: String?) {
         DiagLog.e("CALL", "sdp_failed", mapOf("step" to step, "error" to error))
-        _stats.value = _stats.value.copy(state = "chyba SDP ($step): $error")
+        _stats.value = _stats.value.copy(state = tr(R.string.conn_sdp_error, step, error ?: "?"))
     }
 
     // ------------------------------------------------------------------ štatistiky

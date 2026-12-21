@@ -18,7 +18,7 @@ class DebugReceiver : BroadcastReceiver() {
         if (intent.action != ACTION_RECORD) return
         val seconds = intent.getIntExtra("seconds", 12).coerceIn(1, 60)
         val tag = intent.getStringExtra("tag") ?: "rec"
-        val result = LoopbackCall.active?.recordDiagnostics(seconds, tag) ?: "zrkadlový hovor nebeží"
+        val result = LoopbackCall.active?.recordDiagnostics(seconds, tag) ?: "loopback call is not running"
         resultData = result
         setResultCode(if (result.startsWith("OK")) 1 else 0)
     }

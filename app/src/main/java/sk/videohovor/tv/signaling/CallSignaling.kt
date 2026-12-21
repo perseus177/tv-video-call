@@ -271,14 +271,14 @@ class CallSignaling(
                     }
                 }
                 is Msg.Reject -> failDial(c, expected, m.reason.ifEmpty { "rejected" }, m.detail)
-                else -> failDial(c, expected, RejectReason.PROTOCOL, "neočakávaná správa")
+                else -> failDial(c, expected, RejectReason.PROTOCOL, "unexpected message")
             }
             return
         }
         // pripojila sa druhá strana: prvá správa musí byť HELLO
         handshakes.remove(c)
         if (m !is Msg.Hello) {
-            c.send(Msg.Reject(null, RejectReason.PROTOCOL, "prvá správa nie je HELLO"))
+            c.send(Msg.Reject(null, RejectReason.PROTOCOL, "first message is not HELLO"))
             c.close(RejectReason.PROTOCOL)
             return
         }
@@ -424,7 +424,7 @@ class CallSignaling(
 
     /** null = v poriadku; inak (dôvod, detail). */
     private fun validateHello(h: Msg.Hello, expected: Contact?): Pair<String, String>? {
-        if (h.protocol != PROTOCOL_VERSION) return RejectReason.VERSION to "protokol ${h.protocol} ≠ $PROTOCOL_VERSION"
+        if (h.protocol != PROTOCOL_VERSION) return RejectReason.VERSION to "protocol ${h.protocol} ≠ $PROTOCOL_VERSION"
         if (expected == null || expected.id != h.deviceId || expected.key != h.key) return RejectReason.UNKNOWN to h.deviceId
         if (h.appVersion != appVersion) return RejectReason.VERSION to "${h.appVersion} ≠ $appVersion"
         return null

@@ -57,8 +57,8 @@ class TestPatternCapturer(private val label: String) : VideoCapturer {
         val x = ((frame * 8) % (w + 120)).toFloat() - 120f
         canvas.drawRect(x, 0f, x + 120f, h.toFloat(), bar)
         canvas.drawText(clock.format(Date()), 40f, 180f, paint)
-        canvas.drawText("$label · testovací obraz (bez kamery)", 40f, 240f, small)
-        canvas.drawText("snímok $frame", 40f, 290f, small)
+        canvas.drawText(tr(R.string.pattern_label, label), 40f, 240f, small)
+        canvas.drawText(tr(R.string.pattern_frame, frame), 40f, 290f, small)
         bmp.getPixels(px, 0, w, 0, 0, w, h)
         val buf = JavaI420Buffer.allocate(w, h)
         val y = buf.dataY; val u = buf.dataU; val v = buf.dataV

@@ -33,13 +33,13 @@ class AppConfigTest {
 
     @Test
     fun kratky_kluc_sa_odmietne() =
-        rejects("""{"deviceId":"ba","contacts":[{"id":"x","label":"X","key":"kratky"}]}""", "kľúč")
+        rejects("""{"deviceId":"ba","contacts":[{"id":"x","label":"X","key":"kratky"}]}""", "key must")
 
     @Test
     fun duplicitne_kontakty_sa_odmietnu() =
-        rejects("""{"deviceId":"ba","contacts":[{"id":"x","label":"X","key":"$key"},{"id":"x","label":"Y","key":"$key"}]}""", "duplicitné")
+        rejects("""{"deviceId":"ba","contacts":[{"id":"x","label":"X","key":"$key"},{"id":"x","label":"Y","key":"$key"}]}""", "duplicate")
 
     @Test
     fun kontakt_s_vlastnym_id_sa_odmietne() =
-        rejects("""{"deviceId":"ba","contacts":[{"id":"ba","label":"Ja","key":"$key"}]}""", "rovnaké")
+        rejects("""{"deviceId":"ba","contacts":[{"id":"ba","label":"Ja","key":"$key"}]}""", "the same")
 }

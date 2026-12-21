@@ -3,9 +3,9 @@
 TV-to-TV video calling for Android TV. First target: NVIDIA SHIELD TV + Logitech C920 USB webcam
 on both ends. A replacement for Google Duo / Meet on Android TV, which Google discontinued.
 
-> **Status: prototype (0.6).** Camera, 1080p hardware H.264 video and audio are verified on a
-> SHIELD in a local loopback. The real two-device call (signaling, ringing, call screens) is
-> implemented and unit-tested on the JVM, but **not yet verified between two devices**.
+> **Status: prototype (0.6), in real use.** Video calls between two SHIELD TVs in different cities
+> (Tailscale, 1080p at 6–8 Mbps each way, calls of several minutes) work. Tested on SHIELD TVs, briefly on a Xiaomi TV,
+> with Logitech C920-class cameras. There is no automatic reconnect after the media link fails completely.
 >
 > This code is written by an AI assistant (Claude) together with the project owner.
 
@@ -28,6 +28,8 @@ on both ends. A replacement for Google Duo / Meet on Android TV, which Google di
 - **UI** — D-pad only: one "Call <contact>" button per configured contact with link status,
   camera test (live preview, mic meter, test tone, 30× open/close stress test), loopback call.
   A device without a camera sends a test pattern, which is enough to test a call at home.
+- **Languages** — English (default) and Slovak, chosen by the TV's system language. To add one, translate
+  `app/src/main/res/values/strings.xml` into `values-<lang>/`. Logs are always in English.
 
 ## Build
 
