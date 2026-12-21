@@ -185,7 +185,7 @@ fun InCallScreen() {
 
 /**
  * Malé „Ukončiť“ bez podkladu, aby nezakrývalo obraz. Je to jediné tlačidlo v hovore (vždy vybrané),
- * preto netreba zvýrazňovať výber; tieň drží text čitateľný aj na svetlom obraze.
+ * preto netreba zvýrazňovať výber; svetlý okraj drží čierny text čitateľný aj na tmavom obraze.
  */
 @Composable
 private fun HangupButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
@@ -198,8 +198,8 @@ private fun HangupButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
     ) {
         Image(painterResource(R.drawable.ic_call_end), contentDescription = null, modifier = Modifier.size(26.dp))
         Text(
-            "Ukončiť", color = Color.White, fontSize = 14.sp,
-            style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 1f), blurRadius = 6f)),
+            "Ukončiť", color = Color.Black, fontSize = 14.sp,
+            style = TextStyle(shadow = Shadow(Color.White, Offset.Zero, blurRadius = 8f)),
         )
     }
 }
