@@ -3,6 +3,7 @@ package sk.videohovor.tv
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -36,6 +38,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -110,7 +113,7 @@ fun OutgoingCallScreen(ui: CallManager.Ui) {
     }
 }
 
-/** UI8: druhá strana cez celú TV, vlastný obraz vpravo hore, jediné tlačidlo Ukončiť hore v strede. Šípka hore = štatistiky. */
+/** UI8: druhá strana cez celú TV, vlastný obraz v rohu, Ukončiť hore v strede. Šípka hore = štatistiky, iná = presunúť vlastný obraz. */
 @Composable
 fun InCallScreen() {
     val media by CallManager.media.collectAsState()
@@ -120,6 +123,10 @@ fun InCallScreen() {
     var remote by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     var showStats by remember { mutableStateOf(false) }
     val endFocus = remember { FocusRequester() }
+    val context = LocalContext.current
+    var corner by remember { mutableStateOf(SelfViewCorner.load(context)) }
+    /** Presúvanie vlastného obrazu: šípky menia roh, OK/Späť ukončí presúvanie (nie hovor). */
+    var moving by remember { mutableStateOf(false) }
 
     LaunchedEffect(local, remote) {
         val l = local
@@ -127,7 +134,7 @@ fun InCallScreen() {
         if (l != null && r != null) CallManager.attachRenderers(l, r)
     }
     LaunchedEffect(Unit) { runCatching { endFocus.requestFocus() } }
-    BackHandler { CallManager.hangup() }
+    BackHandler { if (moving) moving = false else CallManager.hangup() }
     // Poistka: ak hovor skončil skôr, než si médiá renderery prevzali, uvoľníme ich tu (volanie navyše neškodí).
     DisposableEffect(Unit) {
         onDispose {
@@ -138,7 +145,25 @@ fun InCallScreen() {
 
     Box(
         Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { e ->
-            if (e.type == KeyEventType.KeyUp && e.key == Key.DirectionUp) { showStats = !showStats; true } else false
+            val dir = when (e.key) {
+                Key.DirectionLeft -> SelfViewCorner.Dir.LEFT
+                Key.DirectionRight -> SelfViewCorner.Dir.RIGHT
+                Key.DirectionUp -> SelfViewCorner.Dir.UP
+                Key.DirectionDown -> SelfViewCorner.Dir.DOWN
+                else -> null
+            }
+            val firstPress = e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0
+            when {
+                moving && dir != null -> {
+                    if (firstPress) corner = corner.move(dir).also { SelfViewCorner.save(context, it) }
+                    true
+                }
+                // OK zjeme celé (stlačenie aj pustenie), inak by sa dostalo k tlačidlu Ukončiť a zložilo hovor
+                moving && e.key in OK_KEYS -> { if (e.type == KeyEventType.KeyUp) moving = false; true }
+                dir == SelfViewCorner.Dir.UP -> { if (e.type == KeyEventType.KeyUp) showStats = !showStats; true }
+                dir != null -> { if (firstPress) moving = true; true }
+                else -> false
+            }
         }
     ) {
         AndroidView(
@@ -153,12 +178,25 @@ fun InCallScreen() {
         )
         AndroidView(
             factory = { ctx -> TextureViewRenderer(ctx).apply { init(m.eglBase.eglBaseContext); local = this } },
-            modifier = Modifier.align(Alignment.TopEnd).padding(horizontal = 48.dp, vertical = 27.dp)
+            modifier = Modifier.align(corner.alignment()).padding(horizontal = 48.dp, vertical = 27.dp)
                 .width(256.dp).height(144.dp),
         )
+        if (moving) {
+            // rámik je samostatný prvok nad obrazom, aby sa video plocha nemusela prekresľovať
+            Box(
+                Modifier.align(corner.alignment()).padding(horizontal = 48.dp, vertical = 27.dp)
+                    .width(256.dp).height(144.dp).border(4.dp, Color.White),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Text(
+                    "Šípky = presunúť · OK = hotovo", color = Color.White, fontSize = 14.sp,
+                    modifier = Modifier.padding(bottom = 8.dp).background(Color(0xAA000000)).padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
         if (showStats) {
             Column(
-                Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = 100.dp) // pod tlačidlom Ukončiť
+                Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = if (corner == SelfViewCorner.TOP_LEFT) 180.dp else 100.dp)
                     .background(Color(0x99000000)).padding(10.dp)
             ) {
                 Text("Spojenie: ${stats.ice} · RTT %.0f ms".format(stats.rttMs), color = Color.White, fontSize = 16.sp)
@@ -170,17 +208,26 @@ fun InCallScreen() {
         }
         IceStatus(stats.ice, Modifier.align(Alignment.Center))
         // Vlastná kamera nebeží → povedať to (druhá strana by inak videla zamrznutý obraz a nevedeli by sme prečo).
-        Box(Modifier.align(Alignment.BottomStart).padding(horizontal = 48.dp, vertical = 27.dp)) {
+        Box(Modifier.align(if (corner == SelfViewCorner.BOTTOM_LEFT) Alignment.BottomEnd else Alignment.BottomStart).padding(horizontal = 48.dp, vertical = 27.dp)) {
             CameraStatusLine(onlyProblems = true)
         }
         HealthWarnings(
             peerName = CallManager.ui.collectAsState().value.info?.peerName ?: "Druhá strana",
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp), // nad riadkom stavu kamery
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (corner.bottom) 184.dp else 72.dp), // nad stavom kamery / vlastným obrazom
         )
         HangupButton(
-            Modifier.align(Alignment.TopCenter).padding(top = 22.dp).focusRequester(endFocus),
+            Modifier.align(Alignment.TopCenter).padding(top = 22.dp).alpha(if (moving) 0.35f else 1f).focusRequester(endFocus),
         ) { CallManager.hangup() }
     }
+}
+
+private val OK_KEYS = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
+
+private fun SelfViewCorner.alignment() = when (this) {
+    SelfViewCorner.TOP_LEFT -> Alignment.TopStart
+    SelfViewCorner.TOP_RIGHT -> Alignment.TopEnd
+    SelfViewCorner.BOTTOM_LEFT -> Alignment.BottomStart
+    SelfViewCorner.BOTTOM_RIGHT -> Alignment.BottomEnd
 }
 
 /**
