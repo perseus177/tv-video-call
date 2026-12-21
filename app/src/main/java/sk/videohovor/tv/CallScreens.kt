@@ -102,7 +102,7 @@ fun OutgoingCallScreen(ui: CallManager.Ui) {
     }
 }
 
-/** UI8: druhá strana cez celú TV, vlastný obraz v rohu, jediné tlačidlo Ukončiť. Šípka hore = štatistiky. */
+/** UI8: druhá strana cez celú TV, vlastný obraz vpravo hore, jediné tlačidlo Ukončiť hore v strede. Šípka hore = štatistiky. */
 @Composable
 fun InCallScreen() {
     val media by CallManager.media.collectAsState()
@@ -145,12 +145,12 @@ fun InCallScreen() {
         )
         AndroidView(
             factory = { ctx -> TextureViewRenderer(ctx).apply { init(m.eglBase.eglBaseContext); local = this } },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 48.dp, vertical = 27.dp)
+            modifier = Modifier.align(Alignment.TopEnd).padding(horizontal = 48.dp, vertical = 27.dp)
                 .width(256.dp).height(144.dp),
         )
         if (showStats) {
             Column(
-                Modifier.align(Alignment.TopStart).padding(horizontal = 48.dp, vertical = 27.dp)
+                Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = 100.dp) // pod tlačidlom Ukončiť
                     .background(Color(0x99000000)).padding(10.dp)
             ) {
                 Text("Spojenie: ${stats.ice} · RTT %.0f ms".format(stats.rttMs), color = Color.White, fontSize = 16.sp)
@@ -167,9 +167,9 @@ fun InCallScreen() {
         }
         HealthWarnings(
             peerName = CallManager.ui.collectAsState().value.info?.peerName ?: "Druhá strana",
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 27.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp), // nad riadkom stavu kamery
         )
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp).width(240.dp)) {
+        Box(Modifier.align(Alignment.TopCenter).padding(top = 27.dp).width(240.dp)) {
             TvButton("■ Ukončiť", modifier = Modifier.focusRequester(endFocus)) { CallManager.hangup() }
         }
     }
