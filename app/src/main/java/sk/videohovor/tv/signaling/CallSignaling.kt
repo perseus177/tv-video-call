@@ -405,6 +405,7 @@ class CallSignaling(
             is Msg.Offer -> if (cur != null && state == CallState.IN_CALL && m.callId == cur.callId) listener.onMedia(m)
             is Msg.Answer -> if (cur != null && state == CallState.IN_CALL && m.callId == cur.callId) listener.onMedia(m)
             is Msg.Ice -> if (cur != null && state == CallState.IN_CALL && m.callId == cur.callId) listener.onMedia(m)
+            is Msg.Status -> if (cur != null && state == CallState.IN_CALL && m.callId == cur.callId) listener.onMedia(m)
             is Msg.Hello, Msg.Ping, Msg.Pong -> Unit
         }
     }

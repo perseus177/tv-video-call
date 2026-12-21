@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.webrtc.SurfaceViewRenderer
 import sk.videohovor.tv.BuildConfig
+import sk.videohovor.tv.DeviceHealth
 import sk.videohovor.tv.DiagLog
 import sk.videohovor.tv.TextureViewRenderer
 import sk.videohovor.tv.UvcCameraController
@@ -56,6 +57,12 @@ object CallManager {
     private val _media = MutableStateFlow<CallMedia?>(null)
     val media: StateFlow<CallMedia?> = _media
 
+    /** Stav zariadení druhej strany počas hovoru (zakrytá kamera, nefunkčný mikrofón); null = nič nehlási. */
+    private val _peerStatus = MutableStateFlow<Msg.Status?>(null)
+    val peerStatus: StateFlow<Msg.Status?> = _peerStatus
+    /** Posledný stav, ktorý sme druhej strane poslali (aby sa neposielal dokola ten istý). */
+    private var sentHealth: DeviceHealth.State? = null
+
     /** Stav spojenia s každým kontaktom (id → stav) — pre bodku pri tlačidle „Volať …“. */
     private val _links = MutableStateFlow<Map<String, LinkStatus>>(emptyMap())
     val links: StateFlow<Map<String, LinkStatus>> = _links
@@ -91,6 +98,20 @@ object CallManager {
                 }
             }
         }
+        CoroutineScope(Dispatchers.Main).launch {
+            DeviceHealth.state.collect { sendHealthIfInCall() }
+        }
+    }
+
+    /** Počas hovoru pošle druhej strane stav kamery a mikrofónu, ak sa zmenil (vždy na hlavnom vlákne). */
+    private fun sendHealthIfInCall() {
+        val info = _ui.value.info ?: return
+        if (_ui.value.state != CallState.IN_CALL) return
+        val h = DeviceHealth.state.value
+        if (h == sentHealth) return
+        sentHealth = h
+        DiagLog.i("CALL", "health_tx", mapOf("cameraCovered" to h.cameraCovered, "micMissing" to h.micMissing))
+        signaling?.sendMedia(Msg.Status(info.callId, h.cameraCovered, h.micMissing))
     }
 
     /** Appka je / nie je na obrazovke (MainActivity.onStart / onStop). */
@@ -121,7 +142,15 @@ object CallManager {
                 main.post { if (gen == generation) applyState(state, info, reason) }
             }
             override fun onMedia(msg: Msg) {
-                main.post { if (gen == generation) _media.value?.onRemote(msg) }
+                main.post {
+                    if (gen != generation) return@post
+                    if (msg is Msg.Status) {
+                        DiagLog.i("CALL", "health_rx", mapOf("cameraCovered" to msg.cameraCovered, "micMissing" to msg.micMissing))
+                        _peerStatus.value = msg
+                    } else {
+                        _media.value?.onRemote(msg)
+                    }
+                }
             }
             override fun onLinks(links: Map<String, LinkStatus>) {
                 main.post { if (gen == generation) _links.value = links }
@@ -190,6 +219,14 @@ object CallManager {
             CallState.ENDED -> Ui(state, info, endText(reason, info), System.currentTimeMillis())
             CallState.IDLE -> _ui.value.copy(state = state, info = null) // ponechá endMessage
             else -> Ui(state, info)
+        }
+        if (state == CallState.IN_CALL) {
+            sentHealth = null // nový hovor → stav poslať hneď (aj keď je všetko v poriadku)
+            sendHealthIfInCall()
+        }
+        if (!active) {
+            _peerStatus.value = null
+            sentHealth = null
         }
     }
 

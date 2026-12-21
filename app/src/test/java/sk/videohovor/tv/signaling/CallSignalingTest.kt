@@ -320,6 +320,7 @@ class CallSignalingTest {
             Msg.Reject(null, "busy"), Msg.Reject("x", "version", "a ≠ b"), Msg.Hangup("x"),
             Msg.Offer("x", "v=0\r\na=1"), Msg.Answer("x", "v=0"), Msg.Ice("x", "0", 0, "candidate:1"),
             Msg.Ice("x", null, 1, "c"), Msg.Ping, Msg.Pong,
+            Msg.Status("x", cameraCovered = true, micMissing = false),
         )
         msgs.forEach { assertEquals(it, Codec.decode(Codec.encode(it))) }
     }

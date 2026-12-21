@@ -69,6 +69,7 @@ class UvcCameraController {
     /** Jediný callback voči knižnici — odberateľ sa mení len cez [frameSink], knižnica nič neprepína. */
     private val nv21Callback = IFrameCallback { buf ->
         main.post { onFrame() }
+        runCatching { DeviceHealth.onNv21Frame(buf, frameWidth, frameHeight) } // zakrytá kamera
         frameSink?.invoke(buf)
     }
     private var lastReleaseAt = 0L
@@ -172,6 +173,7 @@ class UvcCameraController {
 
     private fun applyFrameMode(on: Boolean) {
         DiagLog.i("CAMERA", "frame_mode", mapOf("on" to on))
+        if (!on) DeviceHealth.cameraStopped()
         val h = helper ?: return
         if (!h.isCameraOpened) return
         if (on) {
@@ -331,6 +333,7 @@ class UvcCameraController {
 
         override fun onDetach(device: UsbDevice?) {
             DiagLog.w("CAMERA", "usb_detach", device?.let { devInfo(it) } ?: emptyMap())
+            DeviceHealth.cameraStopped()
             if (device != null && device.deviceName == this@UvcCameraController.device?.deviceName) {
                 this@UvcCameraController.device = null
                 surfaceAttached = false

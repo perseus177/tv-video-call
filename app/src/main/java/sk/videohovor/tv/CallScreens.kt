@@ -62,6 +62,7 @@ fun IncomingCallScreen(name: String) {
             Text("Volá $name", color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
             CameraStatusLine()
+            HealthWarnings(modifier = Modifier.padding(top = 12.dp))
             Spacer(Modifier.height(28.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                 Box(Modifier.width(260.dp)) {
@@ -92,6 +93,7 @@ fun OutgoingCallScreen(ui: CallManager.Ui) {
             )
             Spacer(Modifier.height(16.dp))
             CameraStatusLine()
+            HealthWarnings(modifier = Modifier.padding(top = 12.dp))
             Spacer(Modifier.height(28.dp))
             Box(Modifier.width(260.dp)) {
                 TvButton("✖ Zrušiť", modifier = Modifier.focusRequester(cancelFocus)) { CallManager.hangup() }
@@ -162,6 +164,10 @@ fun InCallScreen() {
         Box(Modifier.align(Alignment.BottomStart).padding(horizontal = 48.dp, vertical = 27.dp)) {
             CameraStatusLine(onlyProblems = true)
         }
+        HealthWarnings(
+            peerName = CallManager.ui.collectAsState().value.info?.peerName ?: "Druhá strana",
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 27.dp),
+        )
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp).width(240.dp)) {
             TvButton("■ Ukončiť", modifier = Modifier.focusRequester(endFocus)) { CallManager.hangup() }
         }
@@ -184,6 +190,29 @@ fun CameraStatusLine(onlyProblems: Boolean = false) {
         text, color = color, fontSize = 18.sp,
         modifier = Modifier.background(Color(0x99000000)).padding(horizontal = 10.dp, vertical = 4.dp),
     )
+}
+
+/**
+ * Veľké varovanie, ktoré človek pri TV vie vyriešiť sám (zakrytá kamera, nefunkčný mikrofón).
+ * [peerName] != null → počas hovoru aj stav druhej strany (prečo ich nevidíme / nepočujeme).
+ */
+@Composable
+fun HealthWarnings(peerName: String? = null, modifier: Modifier = Modifier) {
+    val h by DeviceHealth.state.collectAsState()
+    val peer by CallManager.peerStatus.collectAsState()
+    val lines = buildList {
+        if (h.cameraCovered) add(DeviceHealth.TEXT_COVERED)
+        if (h.micMissing) add(DeviceHealth.TEXT_MIC)
+        val p = peer
+        if (peerName != null && p != null) {
+            if (p.cameraCovered) add(DeviceHealth.peerCoveredText(peerName))
+            if (p.micMissing) add(DeviceHealth.peerMicText(peerName))
+        }
+    }
+    if (lines.isEmpty()) return
+    Column(modifier.background(Color(0xEEB71C1C)).padding(horizontal = 24.dp, vertical = 14.dp)) {
+        lines.forEach { Text("⚠ $it", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold) }
+    }
 }
 
 /** Krátka správa po skončení hovoru (napr. „Nikto neprijal“), zmizne po 6 s. */

@@ -18,6 +18,8 @@ sealed interface Msg {
     data class Offer(val callId: String, val sdp: String) : Msg
     data class Answer(val callId: String, val sdp: String) : Msg
     data class Ice(val callId: String, val sdpMid: String?, val sdpMLineIndex: Int, val candidate: String) : Msg
+    /** Stav vlastných zariadení počas hovoru — druhá strana ukáže, prečo nevidí / nepočuje. */
+    data class Status(val callId: String, val cameraCovered: Boolean, val micMissing: Boolean) : Msg
     data object Ping : Msg
     data object Pong : Msg
 }
@@ -48,6 +50,8 @@ object Codec {
             is Msg.Answer -> o.put("t", "answer").put("callId", m.callId).put("sdp", m.sdp)
             is Msg.Ice -> o.put("t", "ice").put("callId", m.callId).put("sdpMid", m.sdpMid ?: JSONObject.NULL)
                 .put("sdpMLineIndex", m.sdpMLineIndex).put("candidate", m.candidate)
+            is Msg.Status -> o.put("t", "status").put("callId", m.callId)
+                .put("cameraCovered", m.cameraCovered).put("micMissing", m.micMissing)
             Msg.Ping -> o.put("t", "ping")
             Msg.Pong -> o.put("t", "pong")
         }
@@ -69,6 +73,7 @@ object Codec {
             "offer" -> Msg.Offer(s("callId"), s("sdp"))
             "answer" -> Msg.Answer(s("callId"), s("sdp"))
             "ice" -> Msg.Ice(s("callId"), sOrNull("sdpMid"), o.optInt("sdpMLineIndex", 0), s("candidate"))
+            "status" -> Msg.Status(s("callId"), o.optBoolean("cameraCovered", false), o.optBoolean("micMissing", false))
             "ping" -> Msg.Ping
             "pong" -> Msg.Pong
             else -> throw IllegalArgumentException("neznámy typ správy: ${o.optString("t")}")

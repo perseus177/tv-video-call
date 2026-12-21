@@ -112,11 +112,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        DeviceHealth.start(this)
         CallManager.setForeground(true)
     }
 
     override fun onStop() {
         // Appka zmizla z obrazovky (Domov, iná appka, uspanie): hovor sa ukončí a zariadenie je „nedostupné“.
+        DeviceHealth.stop()
         CallManager.setForeground(false)
         super.onStop()
     }
@@ -362,6 +364,7 @@ fun CameraTestScreen(
             Spacer(Modifier.height(10.dp))
             // ------------------------------------------ mikrofón (UI3)
             MicBar(ms)
+            HealthWarnings(modifier = Modifier.padding(top = 10.dp))
         }
 
         // ---------------------------------------------- stav + tlačidlá
