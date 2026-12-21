@@ -456,7 +456,11 @@ class UvcCameraController {
             val now = System.currentTimeMillis()
             when (_status.value.state) {
                 State.OPENING, State.RECOVERING ->
-                    if ((surfaceAttached || framesEnabled) && previewStarted && now - openRequestedAt > FIRST_FRAME_TIMEOUT_MS) recover("no_first_frame")
+                    if ((surfaceAttached || framesEnabled) && previewStarted && now - openRequestedAt > FIRST_FRAME_TIMEOUT_MS) {
+                        recover("no_first_frame")
+                    } else if (_status.value.state == State.RECOVERING && !previewStarted && now - openRequestedAt > REOPEN_TIMEOUT_MS) {
+                        recover("reopen_stuck") // znovuotvorenie sa vôbec neozvalo → ďalší krok, nečakať donekonečna
+                    }
                 State.STREAMING ->
                     if (now - lastFrameAt > FRAME_GAP_TIMEOUT_MS) recover("frames_stopped")
                 State.ERROR ->
@@ -595,6 +599,7 @@ class UvcCameraController {
         private const val REOPEN_DELAY_MS = 600L
         private const val RETRY_AFTER_GIVEUP_MS = 10_000L
         private const val FIRST_FRAME_TIMEOUT_MS = 4000L
+        private const val REOPEN_TIMEOUT_MS = 10_000L
         private const val FRAME_GAP_TIMEOUT_MS = 2000L
     }
 }

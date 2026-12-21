@@ -28,6 +28,7 @@ class UvcVideoCapturer(private val camera: UvcCameraController) : VideoCapturer 
     @Volatile private var running = false
     @Volatile private var lastFrameMs = 0L
     @Volatile private var allocated = 0
+    private val deliverLock = Any()
     private var acquired = false
     private var dropped = 0L
 
@@ -66,7 +67,8 @@ class UvcVideoCapturer(private val camera: UvcCameraController) : VideoCapturer 
         buf.get(data, 0, size)
         val frame = VideoFrame(NV21Buffer(data, w, h) { pool.offer(data) }, 0, SystemClock.elapsedRealtimeNanos())
         probe.onFrame(frame)
-        observer?.onFrameCaptured(frame)
+        // zámok: stopCapture() počká na rozpracovaný snímok, potom už žiadny nepríde do zrušeného zdroja
+        synchronized(deliverLock) { if (running) observer?.onFrameCaptured(frame) }
         frame.release()
     }
 
@@ -86,7 +88,7 @@ class UvcVideoCapturer(private val camera: UvcCameraController) : VideoCapturer 
     }
 
     override fun stopCapture() {
-        running = false
+        synchronized(deliverLock) { running = false }
         StallWatchdog.captureLastFrameMs = null
         camera.setFrameSink(null)
         main.post {

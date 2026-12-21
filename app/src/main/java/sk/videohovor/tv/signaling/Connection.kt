@@ -49,14 +49,22 @@ class Connection(
         Thread(r, "sig-send").apply { isDaemon = true }
     }
 
+    /**
+     * Druhá strana môže spojenie zatvoriť skôr, než sa tu všetko rozbehne (alebo ho zatvorí stop()) —
+     * socket aj časovače vtedy hádžu výnimku, ktorá by na vlákne bez ochrany zhodila celú appku.
+     */
     fun start() {
-        socket.tcpNoDelay = true
-        socket.keepAlive = true
-        Thread({ readLoop() }, "sig-read").apply { isDaemon = true }.start()
-        timers.scheduleWithFixedDelay({ runCatching { send(Msg.Ping) } }, PING_MS, PING_MS, TimeUnit.MILLISECONDS)
-        timers.scheduleWithFixedDelay({
-            runCatching { if (System.currentTimeMillis() - lastRxMs > DEAD_MS) close("timeout") }
-        }, 1_000, 1_000, TimeUnit.MILLISECONDS)
+        try {
+            socket.tcpNoDelay = true
+            socket.keepAlive = true
+            timers.scheduleWithFixedDelay({ runCatching { send(Msg.Ping) } }, PING_MS, PING_MS, TimeUnit.MILLISECONDS)
+            timers.scheduleWithFixedDelay({
+                runCatching { if (System.currentTimeMillis() - lastRxMs > DEAD_MS) close("timeout") }
+            }, 1_000, 1_000, TimeUnit.MILLISECONDS)
+            Thread({ readLoop() }, "sig-read").apply { isDaemon = true }.start()
+        } catch (e: Exception) {
+            close("start_failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
     }
 
     /**
@@ -183,7 +191,10 @@ class SignalingServer(
             while (running.get()) {
                 val s = try { ss.accept() } catch (e: Exception) { break }
                 log.log('I', "sig_incoming", mapOf("remote" to s.remoteSocketAddress.toString()))
-                onAccepted(s)
+                runCatching { onAccepted(s) }.onFailure { // jedno chybné spojenie nesmie zastaviť prijímanie ďalších
+                    log.log('W', "sig_accept_failed", mapOf("error" to it.toString()))
+                    runCatching { s.close() }
+                }
             }
         }, "sig-accept").apply { isDaemon = true }.start()
         log.log('I', "sig_listen", mapOf("port" to ss.localPort))

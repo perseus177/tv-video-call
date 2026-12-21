@@ -160,6 +160,7 @@ fun InCallScreen() {
                 Text("AEC3: ERL %.0f dB · ERLE %.0f dB · oneskorenie %.0f ms".format(stats.erl, stats.erle, stats.aecDelayMs), color = Color.LightGray, fontSize = 15.sp)
             }
         }
+        IceStatus(stats.ice, Modifier.align(Alignment.Center))
         // Vlastná kamera nebeží → povedať to (druhá strana by inak videla zamrznutý obraz a nevedeli by sme prečo).
         Box(Modifier.align(Alignment.BottomStart).padding(horizontal = 48.dp, vertical = 27.dp)) {
             CameraStatusLine(onlyProblems = true)
@@ -172,6 +173,21 @@ fun InCallScreen() {
             TvButton("■ Ukončiť", modifier = Modifier.focusRequester(endFocus)) { CallManager.hangup() }
         }
     }
+}
+
+/** Kým obraz a zvuk nejdú, povedať to — inak je na TV len čierna alebo zamrznutá obrazovka bez vysvetlenia. */
+@Composable
+private fun IceStatus(ice: String, modifier: Modifier = Modifier) {
+    val (text, color) = when (ice) {
+        "CONNECTED", "COMPLETED" -> return
+        "FAILED" -> "Obraz a zvuk sa nepodarilo spojiť — ukončite hovor a zavolajte znova" to Red
+        "DISCONNECTED" -> "Spojenie vypadlo — obnovujem…" to Orange
+        else -> "Spájam obraz a zvuk…" to Color.White
+    }
+    Text(
+        text, color = color, fontSize = 28.sp, textAlign = TextAlign.Center,
+        modifier = modifier.background(Color(0xCC000000)).padding(horizontal = 24.dp, vertical = 14.dp),
+    )
 }
 
 /** Stav vlastnej kamery jedným riadkom (NFR6: keď kamera nejde, appka to jasne povie). */

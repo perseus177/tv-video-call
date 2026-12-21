@@ -154,6 +154,11 @@ fun AppUi(camera: UvcCameraController, mic: MicMeter, granted: Boolean, onReques
         if (!fullscreen && !loopback && !inCallFlow) runCatching { firstFocus.requestFocus() }
     }
 
+    // Hovor prerušil test → po jeho skončení sa test (so živým mikrofónom) nesmie sám znova spustiť.
+    LaunchedEffect(inCallFlow) {
+        if (inCallFlow) { loopback = false; fullscreen = false }
+    }
+
     MaterialTheme(colorScheme = darkColorScheme()) {
         // TV nesmie zaspať počas hovoru a testov — v menu áno (inak by pri otvorenej appke svietila donekonečna).
         KeepScreenOn(inCallFlow || loopback || fullscreen || (screen == Screen.CAMERA && granted))

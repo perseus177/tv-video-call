@@ -237,7 +237,7 @@ class CallMedia(
     }
 
     private fun flushIce(p: PeerConnection) {
-        main.post {
+        ifRunning {
             pendingIce.forEach { p.addIceCandidate(it) }
             pendingIce.clear()
         }
@@ -300,8 +300,16 @@ class CallMedia(
         }
     }
 
+    /**
+     * Pokračovanie na hlavnom vlákne, len ak hovor medzitým neskončil. Po stop() je PeerConnection
+     * zrušené a volanie na ňom by zhodilo appku v natívnom kóde (zloženie tesne po prijatí).
+     */
+    private fun ifRunning(block: () -> Unit) {
+        main.post { if (!stopped) block() }
+    }
+
     private fun onCreate(step: String, next: (SessionDescription) -> Unit) = object : SdpObserver {
-        override fun onCreateSuccess(d: SessionDescription) = main.post { next(d) }.let { }
+        override fun onCreateSuccess(d: SessionDescription) = ifRunning { next(d) }
         override fun onSetSuccess() = Unit
         override fun onCreateFailure(e: String?) = DiagLog.e("CALL", "sdp_failed", mapOf("step" to step, "error" to e))
         override fun onSetFailure(e: String?) = DiagLog.e("CALL", "sdp_failed", mapOf("step" to step, "error" to e))
@@ -309,7 +317,7 @@ class CallMedia(
 
     private fun onSet(step: String, next: () -> Unit) = object : SdpObserver {
         override fun onCreateSuccess(d: SessionDescription) = Unit
-        override fun onSetSuccess() = main.post { next() }.let { }
+        override fun onSetSuccess() = ifRunning { next() }
         override fun onCreateFailure(e: String?) = DiagLog.e("CALL", "sdp_failed", mapOf("step" to step, "error" to e))
         override fun onSetFailure(e: String?) = DiagLog.e("CALL", "sdp_failed", mapOf("step" to step, "error" to e))
     }

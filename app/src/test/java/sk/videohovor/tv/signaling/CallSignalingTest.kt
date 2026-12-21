@@ -345,4 +345,37 @@ class CallSignalingTest {
         c.close("test")
         assertTrue(!c.send(Msg.Call("y")))
     }
+
+    /** Druhá strana zavrie spojenie skôr, než sa rozbehne → start() nesmie hodiť výnimku (zhodila by appku). */
+    @Test
+    fun `start na uz zatvorenom spojeni nehodi vynimku`() {
+        ServerSocket(0).use { ss ->
+            val sock = Socket("localhost", ss.localPort)
+            val closed = LinkedBlockingQueue<String>()
+            val c = Connection(sock, SignalLog { _, _, _ -> }, { _, _ -> }, { _, r -> closed.put(r) })
+            c.close("test")
+            c.start()
+            assertEquals("test", closed.poll(2, TimeUnit.SECONDS))
+        }
+    }
+
+    /** Cudzie pripojenia, ktoré hneď zavrú (skener portov), nesmú zastaviť prijímanie skutočných. */
+    @Test
+    fun `spojenia hned zatvorene druhou stranou neznefunkcnia pocuvanie`() {
+        val port = freePort()
+        val crashes = LinkedBlockingQueue<Throwable>()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> crashes.offer(e) }
+        try {
+            val r = node("rodicia", "Rodičia", port, listOf(Contact("ba", "Obývačka", key = KEY_AB)))
+            repeat(300) {
+                Socket("localhost", port).apply { if (it % 2 == 0) setSoLinger(true, 0) }.close()
+            }
+            node("ba", "Obývačka", freePort(), listOf(Contact("rodicia", "Rodičia", "localhost", port, KEY_AB)))
+            r.awaitLink("ba", sec = 10)
+            assertTrue("pád vlákna: ${crashes.peek()}", crashes.isEmpty())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous)
+        }
+    }
 }

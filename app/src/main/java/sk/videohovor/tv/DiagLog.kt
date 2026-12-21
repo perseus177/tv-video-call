@@ -6,10 +6,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 
 /**
@@ -28,12 +27,10 @@ object DiagLog {
 
     private var dir: File? = null
     private val writer = Executors.newSingleThreadExecutor()
-    private val tsFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-        timeZone = TimeZone.getTimeZone("UTC")
-    }
-    private val dayFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-        timeZone = TimeZone.getTimeZone("UTC")
-    }
+    // Loguje sa z mnohých vlákien naraz (kamera, zvuk, sieť) — SimpleDateFormat na to nie je bezpečný
+    // (pomiešané časy, občas výnimka), DateTimeFormatter áno.
+    private val tsFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
+    private val dayFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC)
 
     /** ID hovoru — v prototype zatiaľ null, neskôr ho nastaví CallManager. */
     @Volatile
@@ -76,7 +73,7 @@ object DiagLog {
             "W" -> Log.w(TAG, line)
             else -> Log.i(TAG, line)
         }
-        val human = "${tsFormat.format(Date()).substring(11, 23)} $level $area $event " +
+        val human = "${tsFormat.format(Instant.now()).substring(11, 23)} $level $area $event " +
             data.entries.joinToString(" ") { "${it.key}=${it.value}" }
         synchronized(this) {
             _recent.value = (_recent.value + human).takeLast(RECENT_LINES)
@@ -88,7 +85,7 @@ object DiagLog {
 
     private fun buildLine(level: String, area: String, event: String, data: Map<String, Any?>): String {
         val json = JSONObject()
-        json.put("t", tsFormat.format(Date()))
+        json.put("t", tsFormat.format(Instant.now()))
         json.put("lvl", level)
         json.put("area", area)
         json.put("ev", event)
@@ -97,7 +94,7 @@ object DiagLog {
         return json.toString()
     }
 
-    private fun currentFile(): File? = dir?.let { File(it, "diag-${dayFormat.format(Date())}.jsonl") }
+    private fun currentFile(): File? = dir?.let { File(it, "diag-${dayFormat.format(Instant.now())}.jsonl") }
 
     private fun rotate(d: File) {
         val files = d.listFiles { f -> f.name.startsWith("diag-") }?.sortedBy { it.name } ?: return
