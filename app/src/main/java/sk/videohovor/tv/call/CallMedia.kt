@@ -56,7 +56,7 @@ data class MediaStats(
  * Médiá jedného hovoru (jedno PeerConnection k druhej strane) — rovnaké overené nastavenie
  * ako zrkadlový hovor (v0.3.0–0.4.0):
  *  - kamera bez GL (NV21 callback), HW H.264 enkodér/dekodér cez pamäť (bez EGL),
- *  - 1080p MAINTAIN_RESOLUTION, 1,5–8 Mbit/s,
+ *  - 1080p MAINTAIN_RESOLUTION, štart 6, rozsah 3–10 Mbit/s (bez HW H.264 od 1,5),
  *  - zvuk: USB mikrofón, vlastné AEC3 (NativeAec), vstavané AECM/NS/AGC vypnuté.
  * SDP/ICE sa posielajú cez [send] (signalizácia).
  */
@@ -90,6 +90,7 @@ class CallMedia(
 
     // rozdiely pre bitrate
     private var lastTx = 0L; private var lastRx = 0L; private var lastTs = 0.0
+    private var lastQp = 0.0; private var lastEnc = 0.0; private var lastEncS = 0.0
     private var lastARx = 0L; private var lastAjb = 0.0; private var lastAjbN = 0L
     private val recvProbe = sk.videohovor.tv.FrameProbe("RECEIVE")
     private val net = NetStats()
@@ -170,7 +171,10 @@ class CallMedia(
         val vSender = p.addTrack(vTrack, listOf("s0"))
         p.addTrack(aTrack, listOf("s0"))
         p.transceivers.firstOrNull { it.sender.id() == vSender.id() }?.let { preferH264(f, it) }
-        tuneSender(vSender)
+        tuneSender(vSender, hwH264 = hasH264Encoder(f))
+        // Bez toho WebRTC začína na ~300 kb/s; HW kóder Tegry ostáva dlho na toku, s ktorým bol spustený.
+        val startOk = p.setBitrate(null, START_BITRATE_BPS, null)
+        DiagLog.i("MEDIA", "start_bitrate", mapOf("kbps" to START_BITRATE_BPS / 1000, "ok" to startOk))
 
         if (isCaller) {
             p.createOffer(onCreate("offer") { offer ->
@@ -323,6 +327,10 @@ class CallMedia(
     }
 
     private companion object {
+        const val START_BITRATE_BPS = 6_000_000
+        const val MAX_BITRATE_BPS = 10_000_000
+        const val MIN_BITRATE_HW_BPS = 3_000_000
+        const val MIN_BITRATE_SW_BPS = 1_500_000
         val DIRECTIONS = setOf("a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive")
     }
 
@@ -337,10 +345,17 @@ class CallMedia(
         })
     }.onFailure { DiagLog.w("MEDIA", "codec_preferences_failed", mapOf("error" to it.toString())) }
 
-    private fun tuneSender(s: RtpSender) = runCatching {
+    /** WebRTC ponúka odosielanie H.264, len ak ho zariadenie vie kódovať hardvérom. */
+    private fun hasH264Encoder(f: PeerConnectionFactory) = runCatching {
+        f.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
+            .any { it.mimeType.equals("video/H264", true) }
+    }.getOrDefault(false)
+
+    private fun tuneSender(s: RtpSender, hwH264: Boolean) = runCatching {
+        val min = if (hwH264) MIN_BITRATE_HW_BPS else MIN_BITRATE_SW_BPS
         val p = s.parameters
         p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-        p.encodings.forEach { it.maxBitrateBps = 8_000_000; it.minBitrateBps = 1_500_000; it.maxFramerate = 30 }
+        p.encodings.forEach { it.maxBitrateBps = MAX_BITRATE_BPS; it.minBitrateBps = min; it.maxFramerate = 30 }
         s.setParameters(p)
     }.onFailure { DiagLog.w("MEDIA", "sender_params_failed", mapOf("error" to it.toString())) }
 
@@ -376,6 +391,12 @@ class CallMedia(
         val jb = num(aIn, "jitterBufferDelay"); val jbN = (aIn?.members?.get("jitterBufferEmittedCount") as? Number)?.toLong() ?: 0
         val ajbMs = if (jbN > lastAjbN) (jb - lastAjb) * 1000 / (jbN - lastAjbN) else _stats.value.audioJbMs
         lastAjb = jb; lastAjbN = jbN
+        // cieľ kodéra vs. skutočnosť + kvantizácia (menej = krajší obraz) a čas kódovania za interval
+        val encN = num(out, "framesEncoded"); val qpSum = num(out, "qpSum"); val encS = num(out, "totalEncodeTime")
+        val dn = encN - lastEnc
+        val qp = if (dn > 0) (qpSum - lastQp) / dn else 0.0
+        val encMs = if (dn > 0) (encS - lastEncS) * 1000 / dn else 0.0
+        lastEnc = encN; lastQp = qpSum; lastEncS = encS
         val st = aec?.stats()
         val s = _stats.value.copy(
             sendRes = "${num(out, "frameWidth").toInt()}×${num(out, "frameHeight").toInt()}",
@@ -395,6 +416,7 @@ class CallMedia(
         t.newPath?.let { DiagLog.i("NET", "call_path", it) }
         DiagLog.i("MEDIA", "call_stats", mapOf(
             "ice" to s.ice, "send" to s.sendRes, "sendFps" to "%.0f".format(s.sendFps), "txKbps" to s.sendKbps,
+            "targetKbps" to (num(out, "targetBitrate") / 1000).toLong(), "qp" to "%.0f".format(qp), "encMs" to "%.0f".format(encMs),
             "recv" to s.recvRes, "recvFps" to "%.0f".format(s.recvFps), "rxKbps" to s.recvKbps,
             "rttMs" to "%.0f".format(s.rttMs), "enc" to s.encoder, "dec" to s.decoder, "limit" to s.qualityLimit,
             "erl" to "%.1f".format(s.erl), "erle" to "%.1f".format(s.erle), "aecDelayMs" to "%.0f".format(s.aecDelayMs),
