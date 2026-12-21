@@ -9,7 +9,9 @@ import java.io.Reader
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -42,6 +44,11 @@ class Connection(
     }
     @Volatile private var lastRxMs = System.currentTimeMillis()
 
+    /** Jediné vlákno, ktoré zapisuje do socketu (poradie správ zachované). */
+    private val sender: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sig-send").apply { isDaemon = true }
+    }
+
     fun start() {
         socket.tcpNoDelay = true
         socket.keepAlive = true
@@ -52,26 +59,44 @@ class Connection(
         }, 1_000, 1_000, TimeUnit.MILLISECONDS)
     }
 
+    /**
+     * Zaradí správu na odoslanie a hneď sa vráti — dá sa volať z ľubovoľného vlákna, aj z hlavného
+     * (tlačidlá). Android zakazuje sieť na hlavnom vlákne (NetworkOnMainThreadException bez textu →
+     * „send_failed: null“ a hovor skončil ako nedostupný). Správy idú v poradí volaní.
+     * false = spojenie je už zatvorené; chyba pri samotnom zápise spojenie zatvorí neskôr.
+     */
     fun send(m: Msg): Boolean {
         if (closed.get()) return false
         return try {
-            synchronized(writer) {
-                writer.write(Codec.encode(m))
-                writer.write("\n")
-                writer.flush()
-            }
-            if (m !is Msg.Ping && m !is Msg.Pong) log.log('I', "sig_tx", mapOf("type" to m::class.simpleName, "remote" to remote))
+            sender.execute { write(m) }
             true
-        } catch (e: Exception) {
-            close("send_failed: ${e.message}")
+        } catch (e: RejectedExecutionException) {
             false
+        }
+    }
+
+    private fun write(m: Msg) {
+        try {
+            writer.write(Codec.encode(m))
+            writer.write("\n")
+            writer.flush()
+            if (m !is Msg.Ping && m !is Msg.Pong) log.log('I', "sig_tx", mapOf("type" to m::class.simpleName, "remote" to remote))
+        } catch (e: Exception) {
+            close("send_failed: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
     fun close(reason: String) {
         if (!closed.compareAndSet(false, true)) return
         timers.shutdownNow()
-        runCatching { socket.close() }
+        // Čo už čaká v rade (napr. Reject tesne pred zatvorením), sa ešte odošle; potom sa zatvorí socket.
+        // Keby zápis uviazol (plný buffer), socket sa zatvorí natvrdo po CLOSE_FLUSH_MS.
+        runCatching { sender.execute { runCatching { socket.close() } } }
+        sender.shutdown()
+        Thread({
+            runCatching { sender.awaitTermination(CLOSE_FLUSH_MS, TimeUnit.MILLISECONDS) }
+            runCatching { socket.close() }
+        }, "sig-close").apply { isDaemon = true }.start()
         log.log('I', "sig_closed", mapOf("remote" to remote, "reason" to reason))
         onClosed(this, reason)
     }
@@ -121,6 +146,7 @@ class Connection(
         const val PING_MS = 5_000L
         const val DEAD_MS = 15_000L
         const val MAX_LINE = 256 * 1024 // SDP sa zmestí s rezervou
+        const val CLOSE_FLUSH_MS = 2_000L
 
         /** Otvorí spojenie (ešte nečíta — volajúci si ho najprv zaregistruje a potom zavolá start()). */
         fun open(host: String, port: Int, timeoutMs: Int, log: SignalLog,

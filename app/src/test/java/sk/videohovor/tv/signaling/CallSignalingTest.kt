@@ -323,4 +323,25 @@ class CallSignalingTest {
         )
         msgs.forEach { assertEquals(it, Codec.decode(Codec.encode(it))) }
     }
+
+    /**
+     * Regresia v0.6.2 (2026-12-21): tlačidlo Volať volalo send() na hlavnom vlákne → Android
+     * NetworkOnMainThreadException → „send_failed: null“, hovor skončil ako nedostupný.
+     * send() teda nesmie zapisovať do socketu na vlákne volajúceho.
+     */
+    @Test
+    fun `send nezapisuje do socketu na vlakne volajuceho`() {
+        val writers = LinkedBlockingQueue<String>()
+        val out = object : java.io.OutputStream() {
+            override fun write(b: Int) { writers.offer(Thread.currentThread().name) }
+            override fun write(b: ByteArray, off: Int, len: Int) { writers.offer(Thread.currentThread().name) }
+        }
+        val sock = object : Socket() { override fun getOutputStream() = out }
+        val c = Connection(sock, SignalLog { _, _, _ -> }, { _, _ -> }, { _, _ -> })
+        assertTrue(c.send(Msg.Call("x")))
+        val writer = writers.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("nič sa neodoslalo")
+        assertNotEquals(Thread.currentThread().name, writer)
+        c.close("test")
+        assertTrue(!c.send(Msg.Call("y")))
+    }
 }
