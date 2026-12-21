@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -155,12 +156,16 @@ fun InCallScreen() {
             val firstPress = e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0
             when {
                 moving && dir != null -> {
-                    if (firstPress) corner = corner.move(dir).also { SelfViewCorner.save(context, it) }
+                    if (firstPress) {
+                        // hore z horného rohu = späť na Ukončiť (je hore v strede)
+                        if (dir == SelfViewCorner.Dir.UP && !corner.bottom) moving = false
+                        else corner = corner.move(dir).also { SelfViewCorner.save(context, it) }
+                    }
                     true
                 }
                 // OK zjeme celé (stlačenie aj pustenie), inak by sa dostalo k tlačidlu Ukončiť a zložilo hovor
                 moving && e.key in OK_KEYS -> { if (e.type == KeyEventType.KeyUp) moving = false; true }
-                dir == SelfViewCorner.Dir.UP -> { if (e.type == KeyEventType.KeyUp) showStats = !showStats; true }
+                dir == SelfViewCorner.Dir.UP -> { if (firstPress) showStats = !showStats; true }
                 dir != null -> { if (firstPress) moving = true; true }
                 else -> false
             }
@@ -216,7 +221,8 @@ fun InCallScreen() {
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (corner.bottom) 184.dp else 72.dp), // nad stavom kamery / vlastným obrazom
         )
         HangupButton(
-            Modifier.align(Alignment.TopCenter).padding(top = 22.dp).alpha(if (moving) 0.35f else 1f).focusRequester(endFocus),
+            Modifier.align(Alignment.TopCenter).padding(top = 22.dp).focusRequester(endFocus),
+            selected = !moving,
         ) { CallManager.hangup() }
     }
 }
@@ -231,15 +237,17 @@ private fun SelfViewCorner.alignment() = when (this) {
 }
 
 /**
- * Malé „Ukončiť“ bez podkladu, aby nezakrývalo obraz. Je to jediné tlačidlo v hovore (vždy vybrané),
- * preto netreba zvýrazňovať výber; svetlý okraj drží čierny text čitateľný aj na tmavom obraze.
+ * Malé „Ukončiť“ bez podkladu, aby nezakrývalo obraz. [selected] = OK teraz zloží hovor → červený
+ * rámik; inak je vybraný vlastný obraz a tlačidlo je stlmené. Svetlý okraj drží čierny text čitateľný aj na tmavom obraze.
  */
 @Composable
-private fun HangupButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun HangupButton(modifier: Modifier = Modifier, selected: Boolean, onClick: () -> Unit) {
     Row(
         modifier
+            .alpha(if (selected) 1f else 0.45f)
+            .border(3.dp, if (selected) Red else Color.Transparent, RoundedCornerShape(12.dp))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
