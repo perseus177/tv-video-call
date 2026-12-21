@@ -15,6 +15,7 @@ import org.webrtc.SurfaceViewRenderer
 import sk.videohovor.tv.BuildConfig
 import sk.videohovor.tv.DeviceHealth
 import sk.videohovor.tv.DiagLog
+import sk.videohovor.tv.NetMonitor
 import sk.videohovor.tv.TextureViewRenderer
 import sk.videohovor.tv.UvcCameraController
 import sk.videohovor.tv.config.AppConfig
@@ -119,6 +120,7 @@ object CallManager {
         if (foreground == fg) return
         foreground = fg
         DiagLog.i("CALL", "foreground", mapOf("on" to fg))
+        if (fg) NetMonitor.start(app) else NetMonitor.stop()
         // odchod z appky: hovor ukončiť hneď (druhá strana dostane HANGUP), nie ho nechať bežať na pozadí
         if (!fg) signaling?.hangup()
         restart()
@@ -201,6 +203,7 @@ object CallManager {
         if (active && !warm) {
             warm = true
             Devices.camera.acquireFrames()
+            NetMonitor.snapshot("call_start")
         }
         if (state == CallState.IN_CALL && info != null && _media.value == null) {
             _media.value = CallMedia(app, Devices.camera, info.callId, info.outgoing) { m -> signaling?.sendMedia(m) }
@@ -213,7 +216,10 @@ object CallManager {
                 Devices.camera.releaseFrames()
             }
         }
-        if (state == CallState.ENDED) DiagLog.i("CALL", "call_ended", mapOf("reason" to reason, "text" to endText(reason, info)))
+        if (state == CallState.ENDED) {
+            DiagLog.i("CALL", "call_ended", mapOf("reason" to reason, "text" to endText(reason, info)))
+            NetMonitor.snapshot("call_end")
+        }
         if (state == CallState.IDLE) DiagLog.callId = null
         _ui.value = when (state) {
             CallState.ENDED -> Ui(state, info, endText(reason, info), System.currentTimeMillis())

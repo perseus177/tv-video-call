@@ -92,6 +92,8 @@ class CallMedia(
     private var lastTx = 0L; private var lastRx = 0L; private var lastTs = 0.0
     private var lastARx = 0L; private var lastAjb = 0.0; private var lastAjbN = 0L
     private val recvProbe = sk.videohovor.tv.FrameProbe("RECEIVE")
+    private val net = NetStats()
+    private var mediaStartedAt = 0L
 
     fun start(local: TextureViewRenderer, remote: SurfaceViewRenderer) {
         if (running || stopped) return
@@ -100,6 +102,7 @@ class CallMedia(
         remoteRenderer = remote
         DiagLog.callId = callId
         DiagLog.i("CALL", "media_start", mapOf("caller" to isCaller))
+        mediaStartedAt = android.os.SystemClock.elapsedRealtime()
 
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(context.applicationContext).createInitializationOptions()
@@ -259,7 +262,11 @@ class CallMedia(
         runCatching { remoteRenderer?.release() }
         runCatching { eglBase.release() }
         pc = null; factory = null
-        if (wasRunning) DiagLog.i("CALL", "media_stop")
+        if (wasRunning) {
+            DiagLog.i("CALL", "media_stop")
+            val s = (android.os.SystemClock.elapsedRealtime() - mediaStartedAt) / 1000
+            DiagLog.i("NET", "call_summary", mapOf<String, Any?>("durationS" to s) + (net.summary() ?: mapOf("stats" to "žiadne")))
+        }
     }
 
     // ------------------------------------------------------------------ WebRTC callbacky
@@ -342,7 +349,9 @@ class CallMedia(
     private fun onStats(all: Collection<RTCStats>) {
         val out = all.firstOrNull { it.type == "outbound-rtp" && it.members["kind"] == "video" }
         val inn = all.firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "video" }
-        val pair = all.firstOrNull { it.type == "candidate-pair" && it.members["state"] == "succeeded" && it.members["nominated"] == true }
+        val entries = all.map { StatEntry(it.id, it.type, it.members) }
+        val pairId = NetStats.selectedPair(entries)?.id
+        val pair = all.firstOrNull { it.id == pairId }
         val ts = (out ?: inn)?.timestampUs?.div(1000.0) ?: 0.0
         val tx = (out?.members?.get("bytesSent") as? Number)?.toLong() ?: 0
         val rx = (inn?.members?.get("bytesReceived") as? Number)?.toLong() ?: 0
@@ -374,6 +383,8 @@ class CallMedia(
             audioRxKbps = aRxK, framesDropped = num(inn, "framesDropped").toLong(),
         )
         _stats.value = s
+        val t = net.update(entries, txK, rxK)
+        t.newPath?.let { DiagLog.i("NET", "call_path", it) }
         DiagLog.i("MEDIA", "call_stats", mapOf(
             "ice" to s.ice, "send" to s.sendRes, "sendFps" to "%.0f".format(s.sendFps), "txKbps" to s.sendKbps,
             "recv" to s.recvRes, "recvFps" to "%.0f".format(s.recvFps), "rxKbps" to s.recvKbps,
@@ -381,6 +392,7 @@ class CallMedia(
             "erl" to "%.1f".format(s.erl), "erle" to "%.1f".format(s.erle), "aecDelayMs" to "%.0f".format(s.aecDelayMs),
             "dropped" to s.framesDropped,
         ))
+        DiagLog.i("NET", "call_net", t.data)
         DiagLog.i("AUDIO", "call_audio", mapOf(
             "mic" to "%.3f".format(s.micLevel), "play" to "%.3f".format(s.playLevel),
             "jbMs" to "%.0f".format(s.audioJbMs), "rxKbps" to s.audioRxKbps,
