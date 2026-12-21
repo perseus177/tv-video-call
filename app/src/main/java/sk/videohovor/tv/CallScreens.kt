@@ -1,7 +1,10 @@
 package sk.videohovor.tv
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,12 +28,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -169,9 +177,30 @@ fun InCallScreen() {
             peerName = CallManager.ui.collectAsState().value.info?.peerName ?: "Druhá strana",
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp), // nad riadkom stavu kamery
         )
-        Box(Modifier.align(Alignment.TopCenter).padding(top = 27.dp).width(240.dp)) {
-            TvButton("■ Ukončiť", modifier = Modifier.focusRequester(endFocus)) { CallManager.hangup() }
-        }
+        HangupButton(
+            Modifier.align(Alignment.TopCenter).padding(top = 22.dp).focusRequester(endFocus),
+        ) { CallManager.hangup() }
+    }
+}
+
+/**
+ * Malé „Ukončiť“ bez podkladu, aby nezakrývalo obraz. Je to jediné tlačidlo v hovore (vždy vybrané),
+ * preto netreba zvýrazňovať výber; tieň drží text čitateľný aj na svetlom obraze.
+ */
+@Composable
+private fun HangupButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(
+        modifier
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Image(painterResource(R.drawable.ic_call_end), contentDescription = null, modifier = Modifier.size(26.dp))
+        Text(
+            "Ukončiť", color = Color.White, fontSize = 14.sp,
+            style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 1f), blurRadius = 6f)),
+        )
     }
 }
 
