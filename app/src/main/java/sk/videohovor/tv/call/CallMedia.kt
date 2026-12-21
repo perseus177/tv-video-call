@@ -56,7 +56,7 @@ data class MediaStats(
  * Médiá jedného hovoru (jedno PeerConnection k druhej strane) — rovnaké overené nastavenie
  * ako zrkadlový hovor (v0.3.0–0.4.0):
  *  - kamera bez GL (NV21 callback), HW H.264 enkodér/dekodér cez pamäť (bez EGL),
- *  - 1080p MAINTAIN_RESOLUTION, štart 6, rozsah 3–10 Mbit/s (bez HW H.264 od 1,5),
+ *  - 1080p MAINTAIN_RESOLUTION, štart 6, rozsah 6–10 Mbit/s (bez HW H.264 od 1,5),
  *  - zvuk: USB mikrofón, vlastné AEC3 (NativeAec), vstavané AECM/NS/AGC vypnuté.
  * SDP/ICE sa posielajú cez [send] (signalizácia).
  */
@@ -329,7 +329,8 @@ class CallMedia(
     private companion object {
         const val START_BITRATE_BPS = 6_000_000
         const val MAX_BITRATE_BPS = 10_000_000
-        const val MIN_BITRATE_HW_BPS = 3_000_000
+        /** = štart: HW kóder Tegry ostáva na toku, s ktorým sa spustil; volaný sa spúšťa na minime (merané 2026-12-22). */
+        const val MIN_BITRATE_HW_BPS = START_BITRATE_BPS
         const val MIN_BITRATE_SW_BPS = 1_500_000
         val DIRECTIONS = setOf("a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive")
     }
