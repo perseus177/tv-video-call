@@ -4,7 +4,7 @@ TV-to-TV video calling for Android TV: a USB webcam on the TV box, a remote cont
 "Call" button. Made for calling parents from the living room, as a replacement for Google Duo / Meet
 on Android TV, which Google discontinued.
 
-> **Status: prototype (0.6), in real use between two homes.** 1080p video at 6–8 Mbps each way.
+> **Status: 1.0, in real use between two homes.** 1080p video at 6–8 Mbps each way.
 > It is set up over ADB, so you need to be comfortable with a command line.
 >
 > This code is written by an AI assistant (Claude) together with the project owner.
